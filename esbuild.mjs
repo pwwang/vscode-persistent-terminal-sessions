@@ -1,7 +1,9 @@
+import fs from 'node:fs';
 import * as esbuild from 'esbuild';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
+const daemonOnly = process.argv.includes('--daemon-only');
 
 /** @type {esbuild.BuildOptions} */
 const sharedOptions = {
@@ -31,20 +33,19 @@ const daemonConfig = {
 };
 
 async function main() {
+  const configs = [daemonConfig];
+  if (!daemonOnly && fs.existsSync('src/extension/extension.ts')) {
+    configs.unshift(extensionConfig);
+  }
+
   if (watch) {
-    const [extCtx, daemonCtx] = await Promise.all([
-      esbuild.context(extensionConfig),
-      esbuild.context(daemonConfig),
-    ]);
-    await Promise.all([extCtx.watch(), daemonCtx.watch()]);
-    console.log('[esbuild] watching extension and daemon bundles...');
+    const contexts = await Promise.all(configs.map((cfg) => esbuild.context(cfg)));
+    await Promise.all(contexts.map((ctx) => ctx.watch()));
+    console.log('[esbuild] watching bundles...');
     return;
   }
 
-  await Promise.all([
-    esbuild.build(extensionConfig),
-    esbuild.build(daemonConfig),
-  ]);
+  await Promise.all(configs.map((cfg) => esbuild.build(cfg)));
 }
 
 main().catch((err) => {
