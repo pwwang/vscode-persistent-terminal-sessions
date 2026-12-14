@@ -8,6 +8,7 @@ import {
   groupSessions,
   isBusyForegroundProcess,
   isSessionAttached,
+  nextFolderSessionName,
   sessionContextValue,
   sortSessions,
 } from '../src/extension/sessionTreeModel.js';
@@ -129,6 +130,92 @@ describe('sessionTreeModel description formatting', () => {
     expect(describeSession(makeSession({ alive: false, attachedClients: 1, cwd: '/x', processName: 'sh' }))).toBe(
       'detached · x · sh',
     );
+  });
+});
+
+describe('sessionTreeModel local vs other-window attachment', () => {
+  it('marks a session attached only when it is alive AND attached in this window', () => {
+    const otherWindow = makeSession({ attachedClients: 1, alive: true });
+    expect(sessionContextValue(otherWindow, false)).toBe('sessionDetached');
+    expect(describeSession(otherWindow, false)).toBe('attached (other window) · my-project · bash');
+
+    const local = makeSession({ attachedClients: 1, alive: true });
+    expect(sessionContextValue(local, true)).toBe('sessionAttached');
+    expect(describeSession(local, true)).toBe('attached · my-project · bash');
+
+    const localButDead = makeSession({ attachedClients: 1, alive: false });
+    expect(sessionContextValue(localButDead, true)).toBe('sessionDetached');
+
+    const detached = makeSession({ attachedClients: 0, alive: true });
+    expect(sessionContextValue(detached, false)).toBe('sessionDetached');
+    expect(describeSession(detached, false)).toBe('detached · my-project · bash');
+  });
+
+  it('treats a dead session with clients as detached, never as attached (other window)', () => {
+    const dead = makeSession({ attachedClients: 2, alive: false });
+    expect(sessionContextValue(dead, false)).toBe('sessionDetached');
+    expect(describeSession(dead, false)).toBe('detached · my-project · bash');
+  });
+
+  it('falls back to the global attachment heuristic when attachedLocally is omitted', () => {
+    const globallyAttached = makeSession({ attachedClients: 1, alive: true });
+    expect(sessionContextValue(globallyAttached)).toBe('sessionAttached');
+    expect(describeSession(globallyAttached)).toBe('attached · my-project · bash');
+
+    const globallyDetached = makeSession({ attachedClients: 0, alive: true });
+    expect(sessionContextValue(globallyDetached)).toBe('sessionDetached');
+    expect(describeSession(globallyDetached)).toBe('detached · my-project · bash');
+  });
+});
+
+describe('nextFolderSessionName', () => {
+  it('uses the folder basename when no live session already has that name', () => {
+    expect(nextFolderSessionName('/home/alice/my-project', [])).toBe('my-project');
+    expect(nextFolderSessionName('C:\\Users\\alice\\repo\\', [])).toBe('repo');
+  });
+
+  it('falls back to "terminal" when the folder basename is empty or a bare separator', () => {
+    expect(nextFolderSessionName('', [])).toBe('terminal');
+    expect(nextFolderSessionName('/', [])).toBe('terminal');
+    expect(nextFolderSessionName('   ', [])).toBe('terminal');
+  });
+
+  it('appends -2, -3, ... when the base name is already taken', () => {
+    const existing = [
+      makeSession({ id: 's1', name: 'api', workspaceId: 'ws-current' }),
+      makeSession({ id: 's2', name: 'api-2', workspaceId: 'ws-current' }),
+    ];
+    expect(nextFolderSessionName('/work/api', existing)).toBe('api-3');
+
+    const oneTaken = [makeSession({ id: 's1', name: 'api', workspaceId: 'ws-current' })];
+    expect(nextFolderSessionName('/work/api', oneTaken)).toBe('api-2');
+  });
+
+  it('compares names case-insensitively so Api and api never collide', () => {
+    const existing = [makeSession({ id: 's1', name: 'API', workspaceId: 'ws-current' })];
+    expect(nextFolderSessionName('/work/api', existing)).toBe('api-2');
+    const existingUpper = [makeSession({ id: 's1', name: 'api', workspaceId: 'ws-current' })];
+    expect(nextFolderSessionName('/work/Api', existingUpper)).toBe('Api-2');
+  });
+
+  it('ignores dead sessions and sessions from other workspaces when workspaceId is provided', () => {
+    const existing = [
+      makeSession({ id: 'dead', name: 'api', alive: false, workspaceId: 'ws-current' }),
+      makeSession({ id: 'other-ws', name: 'api', alive: true, workspaceId: 'ws-other' }),
+    ];
+    expect(nextFolderSessionName('/work/api', existing, 'ws-current')).toBe('api');
+
+    // Without a workspaceId every live session counts, regardless of workspace.
+    expect(nextFolderSessionName('/work/api', existing)).toBe('api-2');
+  });
+
+  it('skips over a taken "-2" suffix to the next free number', () => {
+    const existing = [
+      makeSession({ id: 's1', name: 'docs', workspaceId: 'ws-current' }),
+      makeSession({ id: 's2', name: 'docs-2', workspaceId: 'ws-current' }),
+      makeSession({ id: 's3', name: 'docs-3', workspaceId: 'ws-current' }),
+    ];
+    expect(nextFolderSessionName('/work/docs', existing, 'ws-current')).toBe('docs-4');
   });
 });
 

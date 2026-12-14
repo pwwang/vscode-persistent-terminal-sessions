@@ -186,6 +186,12 @@ export function applyOsc633Sequence(
         state.inCommand = false;
         changed = true;
       }
+      // The command finished: drop its command line so a later `633;C` without a fresh
+      // `633;E` can never be attributed to the previous command.
+      if (state.commandLine !== undefined) {
+        state.commandLine = undefined;
+        changed = true;
+      }
       const exitArg = parts[1];
       if (exitArg !== undefined && exitArg.length > 0) {
         const parsedExit = Number.parseInt(exitArg, 10);

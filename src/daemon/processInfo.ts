@@ -62,6 +62,94 @@ function cleanProcessName(raw?: string): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+/**
+ * On Windows `node-pty` exposes `options.name` verbatim as `pty.process`; if a terminal
+ * type placeholder (`xterm-256color`, `xterm`) ever reaches it, it must not be reported
+ * as the foreground process name.
+ */
+function isWindowsTermPlaceholder(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === 'xterm-256color' || lower === 'xterm';
+}
+
+/** Splits a shell command line into tokens, honouring single/double quotes. */
+function tokenizeCommandLine(commandLine: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | undefined;
+
+  const pushCurrent = (): void => {
+    if (inToken) {
+      tokens.push(current);
+      current = '';
+      inToken = false;
+    }
+  };
+
+  for (let index = 0; index < commandLine.length; index += 1) {
+    const ch = commandLine[index] ?? '';
+    if (quote !== undefined) {
+      if (ch === quote) {
+        quote = undefined;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === ';' || /\s/.test(ch)) {
+      pushCurrent();
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  pushCurrent();
+  return tokens;
+}
+
+/** `FOO=bar` (bash) or `$env:FOO=bar` (PowerShell) leading environment assignments. */
+const ENV_ASSIGNMENT_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*|\$env:[A-Za-z_][A-Za-z0-9_]*)=/i;
+
+/** Pure shell control-operator tokens (`&&`, `|`, `||`, `&`, ...) that are not commands. */
+const OPERATOR_ONLY_RE = /^[&|]+$/;
+
+function basenameOfCommandToken(token: string): string | undefined {
+  const withoutTrailing = token.replace(/[\\/]+$/g, '');
+  if (withoutTrailing.length === 0) {
+    return undefined;
+  }
+  const segments = withoutTrailing.split(/[\\/]/);
+  const base = (segments[segments.length - 1] ?? '').replace(/^["']+|["']+$/g, '').trim();
+  return base.length > 0 ? base : undefined;
+}
+
+/**
+ * Extracts the executable-looking process name from an OSC 633 command line
+ * (e.g. `python train.py` -> `python`, `& "C:\\Program Files\\...\\python.exe" x` ->
+ * `python.exe`). Strips leading quotes/`&`, leading `FOO=bar`/`$env:FOO=bar` environment
+ * assignments and any directory prefix. Returns undefined when no command token exists.
+ */
+export function extractCommandProcessName(commandLine: string): string | undefined {
+  for (const rawToken of tokenizeCommandLine(commandLine)) {
+    // PowerShell call operator (`& "path"`, `&'path'`, `&"path"`), possibly repeated.
+    const token = rawToken.replace(/^&+/, '').trim();
+    if (token.length === 0 || OPERATOR_ONLY_RE.test(token) || ENV_ASSIGNMENT_RE.test(token)) {
+      continue;
+    }
+    const processName = basenameOfCommandToken(token);
+    if (processName !== undefined) {
+      return processName;
+    }
+  }
+  return undefined;
+}
+
 async function readTrimmedFile(filePath: string): Promise<string | undefined> {
   try {
     const content = await fs.promises.readFile(filePath, 'utf8');
@@ -92,7 +180,10 @@ export async function inspectProcess(
   ptyProcessName?: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ProcessInspection> {
-  const fallbackName = cleanProcessName(ptyProcessName);
+  let fallbackName = cleanProcessName(ptyProcessName);
+  if (platform === 'win32' && fallbackName !== undefined && isWindowsTermPlaceholder(fallbackName)) {
+    fallbackName = undefined;
+  }
 
   if (!Number.isInteger(pid) || pid <= 0) {
     return fallbackName ? { processName: fallbackName } : {};

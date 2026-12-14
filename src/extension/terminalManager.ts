@@ -11,6 +11,7 @@ import type {
 import { buildProxyEnv } from '../daemon/ipcProxy.js';
 import type { DaemonClient } from './daemonClient.js';
 import { captureBootstrapEnv, type BootstrapPayload } from './envCapture.js';
+import { collectNonEmptyProxyTargets } from './proxyTargets.js';
 import {
   buildShellLaunch,
   generateNonce,
@@ -53,6 +54,12 @@ export interface OpenSessionOptions {
   session?: SessionInfo;
   /** Focus the terminal tab (default false: just create the tab). */
   show?: boolean;
+  /**
+   * Passed through to `Terminal.show(preserveFocus)` when `show` is true. `true` keeps
+   * editor focus where it is while still instantiating the terminal tab (used by
+   * `autoReattach`), while the default (`false`) behaves like a user-initiated focus.
+   */
+  preserveFocus?: boolean;
 }
 
 export interface PersistentTerminalDeps {
@@ -118,6 +125,7 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
   private detachPromise?: Promise<void>;
   private ended = false;
   private currentName?: string;
+  private dimensions?: vscode.TerminalDimensions;
 
   constructor(deps: PersistentTerminalDeps) {
     this.deps = deps;
@@ -125,14 +133,30 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
   }
 
   public open(initialDimensions: vscode.TerminalDimensions | undefined): void {
-    void this.attach(initialDimensions);
+    if (initialDimensions) {
+      this.dimensions = initialDimensions;
+    }
+    void this.attach(initialDimensions, true);
   }
 
   public setDimensions(dimensions: vscode.TerminalDimensions): void {
+    this.dimensions = dimensions;
     if (this.ended || this.detachPromise) {
       return;
     }
     this.deps.client.resize(this.sessionId, dimensions.columns, dimensions.rows);
+  }
+
+  /**
+   * Called by `TerminalManager` after the daemon client reconnects: resumes live
+   * output/input on the new connection WITHOUT replaying the scrollback snapshot (the
+   * terminal already rendered it, so a replay would duplicate it).
+   */
+  public reattachAfterReconnect(): void {
+    if (this.ended || this.detachPromise) {
+      return;
+    }
+    void this.attach(this.dimensions, false);
   }
 
   public handleInput(data: string): void {
@@ -209,7 +233,10 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
     this.closeEmitter.fire(undefined);
   }
 
-  private async attach(initialDimensions: vscode.TerminalDimensions | undefined): Promise<void> {
+  private async attach(
+    initialDimensions: vscode.TerminalDimensions | undefined,
+    replay: boolean,
+  ): Promise<void> {
     const cols = initialDimensions?.columns ?? DEFAULT_COLS;
     const rows = initialDimensions?.rows ?? DEFAULT_ROWS;
     try {
@@ -218,14 +245,14 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
         this.deps.clientId,
         cols,
         rows,
-        true,
+        replay,
       );
       if (this.ended || this.detachPromise) {
         // Tab was closed while the attach was in flight; the detach request already
         // canceled the pending attach on the daemon side.
         return;
       }
-      if (result.snapshot.length > 0) {
+      if (replay && result.snapshot.length > 0) {
         // The snapshot includes the daemon's OSC 633 replay prefix so VS Code's
         // terminal sees shell integration state (cwd, command state) immediately.
         this.writeEmitter.fire(result.snapshot);
@@ -257,6 +284,14 @@ export class TerminalManager implements vscode.Disposable {
   private readonly sessionNonces = new Map<string, string>();
   private readonly sessionCache = new Map<string, SessionInfo>();
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly attachmentEmitter = new vscode.EventEmitter<void>();
+
+  /**
+   * Fired whenever this window starts or stops hosting a persistent terminal locally
+   * (attach / detach / tab close / shutdown). Lets the sidebar flip its local-attachment
+   * icon immediately without waiting for a daemon round-trip or debounce.
+   */
+  public readonly onDidChangeAttachments: vscode.Event<void> = this.attachmentEmitter.event;
 
   private bootstrapEnvPromise?: Promise<BootstrapPayload | null>;
   private stateFlushTimer?: ReturnType<typeof setTimeout>;
@@ -273,7 +308,9 @@ export class TerminalManager implements vscode.Disposable {
 
   constructor(options: TerminalManagerOptions) {
     this.options = options;
+    this.disposables.push(this.attachmentEmitter);
     this.disposables.push(options.client.onEvent((event) => this.handleDaemonEvent(event)));
+    this.disposables.push(options.client.onReconnect(() => this.handleDaemonReconnected()));
     this.disposables.push(
       vscode.window.onDidCloseTerminal((terminal) => this.handleTerminalClosed(terminal)),
     );
@@ -288,6 +325,11 @@ export class TerminalManager implements vscode.Disposable {
   /** Session ids currently open as terminals in this window (in tab order). */
   public get attachedSessionIds(): string[] {
     return [...this.terminals.keys()];
+  }
+
+  /** True when this window currently hosts an open terminal for `sessionId`. */
+  public hasSession(sessionId: string): boolean {
+    return this.terminals.has(sessionId);
   }
 
   // ---- Public commands surface ----
@@ -326,7 +368,7 @@ export class TerminalManager implements vscode.Disposable {
     const existing = this.terminals.get(sessionId);
     if (existing) {
       if (opts.show) {
-        existing.terminal.show(false);
+        existing.terminal.show(opts.preserveFocus ?? false);
         this.setActiveSession(sessionId);
       }
       return existing.terminal;
@@ -339,7 +381,10 @@ export class TerminalManager implements vscode.Disposable {
       sessionId,
       ...(this.options.logger === undefined ? {} : { logger: this.options.logger }),
     });
-    const nonce = this.sessionNonces.get(sessionId);
+    // Prefer the nonce this window generated at creation; fall back to the nonce the
+    // daemon kept with the live session so reloads / quits / second windows still pass
+    // the exact matching nonce to VS Code's shell integration trust check.
+    const nonce = this.sessionNonces.get(sessionId) ?? info?.shellIntegrationNonce;
     // `ExtensionTerminalOptions` has no declared `cwd` (the pty owns the process, the
     // daemon session already started in the right directory); it is still passed so the
     // options object carries the hint, hence the intersection type instead of a cast.
@@ -357,10 +402,11 @@ export class TerminalManager implements vscode.Disposable {
     const registered = this.terminals.get(sessionId);
     if (!registered) {
       this.terminals.set(sessionId, { terminal, pty });
+      this.notifyAttachmentsChanged();
     }
 
     if (opts.show) {
-      terminal.show(false);
+      terminal.show(opts.preserveFocus ?? false);
       this.setActiveSession(sessionId);
     }
     this.scheduleClientStateFlush();
@@ -382,26 +428,27 @@ export class TerminalManager implements vscode.Disposable {
 
   /**
    * Detach command: closes the VS Code tab while the session keeps running in the daemon.
-   * Sends `detach` (never `kill`).
+   * Sends `detach` (never `kill`). When this window does not host the session itself
+   * (e.g. it is attached in another VS Code window), no RPC is sent at all — detaching
+   * another window's connection from here would be a silent no-op.
    */
   public async detachSession(sessionId: string): Promise<void> {
     this.daemonStopped = false;
     const entry = this.terminals.get(sessionId);
+    if (!entry) {
+      void vscode.window.showInformationMessage(
+        'Persistent Terminals: session is not attached in this window.',
+      );
+      return;
+    }
     this.terminals.delete(sessionId);
     if (this.activeSessionId === sessionId) {
       this.activeSessionId = undefined;
     }
-    if (entry) {
-      await entry.pty.detach();
-      entry.terminal.dispose();
-      entry.pty.dispose();
-    } else {
-      try {
-        await this.options.client.detach(sessionId, this.options.clientId);
-      } catch (err) {
-        this.options.logger?.(`TerminalManager: detach failed for ${sessionId}: ${errorMessage(err)}`);
-      }
-    }
+    await entry.pty.detach();
+    entry.terminal.dispose();
+    entry.pty.dispose();
+    this.notifyAttachmentsChanged();
     await this.flushClientState();
   }
 
@@ -515,6 +562,11 @@ export class TerminalManager implements vscode.Disposable {
   /**
    * Auto-reattach on startup: reads the persisted layout for this client+workspace and
    * re-opens terminals for every recorded session that is still alive, in recorded order.
+   *
+   * Each restored tab is shown with `preserveFocus: true` so VS Code instantiates its
+   * `Pseudoterminal` (`open()`) without stealing editor focus, then the previously active
+   * tab is shown last (still without stealing focus) and recorded as `activeSessionId`
+   * before the layout is flushed back to the daemon.
    */
   public async autoReattach(): Promise<void> {
     const config = vscode.workspace.getConfiguration('persistentTerminals');
@@ -542,19 +594,44 @@ export class TerminalManager implements vscode.Disposable {
     }
     const byId = new Map(sessions.map((session) => [session.id, session]));
 
-    let reattached = 0;
+    const restoredIds: string[] = [];
     for (const id of state.attachedSessionIds) {
       const info = byId.get(id);
-      if (!info || !info.alive || this.terminals.has(id)) {
+      if (!info || !info.alive) {
         continue;
       }
-      this.openSession(id, { name: info.name, cwd: info.cwd, session: info, show: false });
-      reattached += 1;
+      if (!this.terminals.has(id)) {
+        this.openSession(id, {
+          name: info.name,
+          cwd: info.cwd,
+          session: info,
+          show: true,
+          preserveFocus: true,
+        });
+      }
+      restoredIds.push(id);
     }
     this.options.logger?.(
-      `TerminalManager: auto-reattached ${reattached} of ${state.attachedSessionIds.length} session(s)`,
+      `TerminalManager: auto-reattached ${restoredIds.length} of ${state.attachedSessionIds.length} session(s)`,
     );
-    this.scheduleClientStateFlush();
+    if (restoredIds.length === 0) {
+      await this.flushClientState();
+      return;
+    }
+
+    const savedActiveId = state.activeSessionId;
+    const lastRestoredId = restoredIds[restoredIds.length - 1];
+    const targetActiveId =
+      savedActiveId !== undefined && restoredIds.includes(savedActiveId)
+        ? savedActiveId
+        : lastRestoredId;
+    if (targetActiveId !== undefined) {
+      // Show the target tab LAST (without stealing editor focus) so it becomes the
+      // active terminal tab, then make sure the flushed layout keeps it as active.
+      this.terminals.get(targetActiveId)?.terminal.show(true);
+      this.activeSessionId = targetActiveId;
+    }
+    await this.flushClientState();
   }
 
   /** Re-opens terminals for every live session of the current workspace. */
@@ -594,6 +671,9 @@ export class TerminalManager implements vscode.Disposable {
     const entries = [...this.terminals.entries()];
     this.terminals.clear();
     this.activeSessionId = undefined;
+    if (entries.length > 0) {
+      this.notifyAttachmentsChanged();
+    }
     await Promise.all(
       entries.map(async ([, entry]) => {
         await entry.pty.detach();
@@ -644,7 +724,7 @@ export class TerminalManager implements vscode.Disposable {
             sessionId: session.id,
             ...(this.options.logger === undefined ? {} : { logger: this.options.logger }),
           });
-          const nonce = this.sessionNonces.get(session.id);
+          const nonce = this.sessionNonces.get(session.id) ?? session.shellIntegrationNonce;
           return new vscode.TerminalProfile({
             name: session.name,
             pty,
@@ -664,10 +744,13 @@ export class TerminalManager implements vscode.Disposable {
     });
   }
 
-  /** Re-captures the VS Code terminal bootstrap environment (called on activation). */
-  public async refreshBootstrapEnv(): Promise<void> {
+  /**
+   * Re-captures the VS Code terminal bootstrap environment (called on activation) and
+   * exposes the captured payload so callers can refresh IPC proxy targets from it.
+   */
+  public async refreshBootstrapEnv(): Promise<BootstrapPayload | null> {
     this.bootstrapEnvPromise = undefined;
-    await this.getBootstrapEnv();
+    return this.getBootstrapEnv();
   }
 
   /** Deactivate hook: flush layout state, detach everything, never kill. */
@@ -751,23 +834,15 @@ export class TerminalManager implements vscode.Disposable {
 
     // 2. Proxy env: the daemon's per-workspace IPC proxy endpoints so `code`, git and ssh
     //    inside the persistent session talk to THIS VS Code window even after reattach.
-    //    If the bootstrap terminal exposed IPC targets absent from the extension host env,
-    //    register them with the daemon too so they are proxied rather than leaking raw paths.
+    //    Whenever `baseEnv` carries a non-empty VSCODE_IPC_HOOK_CLI / VSCODE_GIT_IPC_HANDLE /
+    //    SSH_AUTH_SOCK, ALWAYS push it to the daemon (no "only if endpoints are missing"
+    //    guard) so stale handles from an earlier window/daemon generation are hot-swapped.
     let endpoints: ProxyEndpoints = {};
     try {
       endpoints = await this.options.client.getProxyEndpoints(params.workspaceId);
-      const discoveredTargets: { cli?: string; git?: string; ssh?: string } = {};
-      if (!endpoints.cli && baseEnv.VSCODE_IPC_HOOK_CLI) {
-        discoveredTargets.cli = baseEnv.VSCODE_IPC_HOOK_CLI;
-      }
-      if (!endpoints.git && baseEnv.VSCODE_GIT_IPC_HANDLE) {
-        discoveredTargets.git = baseEnv.VSCODE_GIT_IPC_HANDLE;
-      }
-      if (!endpoints.ssh && baseEnv.SSH_AUTH_SOCK) {
-        discoveredTargets.ssh = baseEnv.SSH_AUTH_SOCK;
-      }
-      if (Object.keys(discoveredTargets).length > 0) {
-        endpoints = await this.options.client.updateProxies(params.workspaceId, discoveredTargets);
+      const freshTargets = collectNonEmptyProxyTargets(baseEnv);
+      if (Object.keys(freshTargets).length > 0) {
+        endpoints = await this.options.client.updateProxies(params.workspaceId, freshTargets);
       }
     } catch (err) {
       this.options.logger?.(`TerminalManager: getProxyEndpoints failed: ${errorMessage(err)}`);
@@ -775,7 +850,9 @@ export class TerminalManager implements vscode.Disposable {
     const proxyEnv = buildProxyEnv(endpoints);
 
     // 3. Verified shell launch plan with VS Code shell integration injected.
-    const configuredShell = config.get<string>('shell', '');
+    //    An explicit persistentTerminals.shell wins; otherwise defer to VS Code's own
+    //    detected default shell (`vscode.env.shell`) before the platform fallback chain.
+    const configuredShell = config.get<string>('shell', '').trim() || vscode.env.shell;
     const configuredArgs = config.get<string[]>('shellArgs', []);
     const { shellPath } = resolveDefaultShell(process.platform, baseEnv, configuredShell);
     const enableShellIntegration = config.get<boolean>('enableShellIntegration', true);
@@ -793,6 +870,7 @@ export class TerminalManager implements vscode.Disposable {
       extraEnv: { ...baseEnv, ...proxyEnv },
     });
 
+    const shellIntegrationActive = plan.env.VSCODE_INJECTION === '1';
     const createParams: CreateSessionParams = {
       ...(params.name === undefined ? {} : { name: params.name }),
       workspaceId: params.workspaceId,
@@ -804,11 +882,12 @@ export class TerminalManager implements vscode.Disposable {
       cols: DEFAULT_COLS,
       rows: DEFAULT_ROWS,
       scrollbackLines: config.get<number>('scrollbackLines', DEFAULT_SCROLLBACK_LINES),
+      ...(shellIntegrationActive ? { shellIntegrationNonce: nonce } : {}),
     };
 
     const session = await this.options.client.create(createParams);
     this.sessionCache.set(session.id, session);
-    if (plan.env.VSCODE_INJECTION === '1') {
+    if (shellIntegrationActive) {
       this.sessionNonces.set(session.id, nonce);
     }
     if (plan.cleanupPaths && plan.cleanupPaths.length > 0) {
@@ -832,6 +911,7 @@ export class TerminalManager implements vscode.Disposable {
       return;
     }
     this.terminals.set(pty.sessionId, { terminal, pty });
+    this.notifyAttachmentsChanged();
     this.scheduleClientStateFlush();
   }
 
@@ -852,9 +932,28 @@ export class TerminalManager implements vscode.Disposable {
       // must never end the session in the daemon.
       void entry.pty.detach();
       entry.pty.dispose();
+      this.notifyAttachmentsChanged();
       this.scheduleClientStateFlush();
       return;
     }
+  }
+
+  /**
+   * The daemon client auto-reconnected after a socket drop: resume every locally open
+   * terminal on the new connection without replaying scrollback (already rendered).
+   */
+  private handleDaemonReconnected(): void {
+    for (const entry of this.terminals.values()) {
+      entry.pty.reattachAfterReconnect();
+    }
+  }
+
+  /** Notifies listeners (sidebar re-render) that local terminal attachments changed. */
+  private notifyAttachmentsChanged(): void {
+    if (this.shutDown) {
+      return;
+    }
+    this.attachmentEmitter.fire();
   }
 
   private handleActiveTerminalChanged(terminal: vscode.Terminal | undefined): void {

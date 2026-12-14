@@ -19,7 +19,7 @@ import {
   createInitialOsc633State,
   parseOsc7Cwd,
 } from './osc633.js';
-import { inspectProcess } from './processInfo.js';
+import { extractCommandProcessName, inspectProcess } from './processInfo.js';
 import type { IPty, IWindowsPtyForkOptions, PtyModule } from './ptyLoader.js';
 
 export const SESSION_ID_ENV_KEY = 'PERSISTENT_TERMINALS_SESSION_ID';
@@ -180,6 +180,18 @@ export class ManagedSession {
   private alive = true;
   private disposed = false;
 
+  /** `defaultSessionName(this.shell)`: what `processName` reverts to at an idle prompt. */
+  private readonly defaultProcessName: string;
+  /**
+   * Windows-only: executable name derived from the OSC 633 command line while a command
+   * is running (`633;C`), cleared when it finishes (`633;D`). `node-pty` on Windows only
+   * exposes a static `pty.process`, so this is how the foreground command is tracked.
+   */
+  private oscForegroundProcessName?: string;
+
+  /** Nonce the shell was launched with; in-memory only (same lifetime as the PTY). */
+  private readonly shellIntegrationNonce?: string;
+
   private readonly scrollbackLines: number;
   private readonly pty: IPty;
   private readonly xterm: Terminal;
@@ -207,7 +219,10 @@ export class ManagedSession {
     this.name = params.name?.trim() || defaultSessionName(this.shell);
     this.initialCwd = resolveInitialCwd(params.cwd);
     this.cwd = this.initialCwd;
-    this.processName = defaultSessionName(this.shell);
+    this.defaultProcessName = defaultSessionName(this.shell);
+    this.processName = this.defaultProcessName;
+    const nonce = params.shellIntegrationNonce?.trim();
+    this.shellIntegrationNonce = nonce !== undefined && nonce.length > 0 ? nonce : undefined;
     this.cols = clampDimension(params.cols, 2, DEFAULT_COLS);
     this.rows = clampDimension(params.rows, 1, DEFAULT_ROWS);
     this.scrollbackLines = clampScrollback(params.scrollbackLines);
@@ -219,7 +234,10 @@ export class ManagedSession {
 
     const env = buildSpawnEnv(this.id, params.env, proxyEnv);
     const ptyOptions: IWindowsPtyForkOptions = {
-      name: 'xterm-256color',
+      // `name` is the Unix TERM value, but Windows node-pty exposes `options.name`
+      // verbatim as `pty.process` — pass the shell basename there instead of
+      // 'xterm-256color' so `processName` is meaningful on Windows.
+      name: process.platform === 'win32' ? this.defaultProcessName : 'xterm-256color',
       cols: this.cols,
       rows: this.rows,
       cwd: this.initialCwd,
@@ -242,11 +260,14 @@ export class ManagedSession {
 
     this.disposables.push(
       this.xterm.parser.registerOscHandler(633, (data) => {
+        const wasInCommand = this.osc633.inCommand;
+        const previousCommandLine = this.osc633.commandLine;
         const res = applyOsc633Sequence(this.osc633, data);
+        const processNameChanged = this.applyOscProcessName(wasInCommand, previousCommandLine);
         if (res.cwdChanged && res.cwdChanged !== this.cwd) {
           this.cwd = res.cwdChanged;
           this.onMetadataChange?.(this);
-        } else if (res.changed) {
+        } else if (res.changed || processNameChanged) {
           this.onMetadataChange?.(this);
         }
         return true;
@@ -317,6 +338,9 @@ export class ManagedSession {
       lastActivityAt: this.lastActivityAt,
       attachedClients: this.clients.size,
       alive: this.alive,
+      ...(this.shellIntegrationNonce === undefined
+        ? {}
+        : { shellIntegrationNonce: this.shellIntegrationNonce }),
     };
   }
 
@@ -486,8 +510,16 @@ export class ManagedSession {
 
     let changed = false;
     if (info.processName && info.processName !== this.processName) {
-      this.processName = info.processName;
-      changed = true;
+      // On Windows the OSC 633 command name is authoritative while a command is running;
+      // the polled `pty.process` value (shell name, or a placeholder) must not clobber it.
+      const protectedByOsc =
+        process.platform === 'win32' &&
+        this.osc633.inCommand &&
+        this.oscForegroundProcessName !== undefined;
+      if (!protectedByOsc) {
+        this.processName = info.processName;
+        changed = true;
+      }
     }
     if (info.cwd && info.cwd !== this.cwd) {
       this.cwd = info.cwd;
@@ -496,6 +528,36 @@ export class ManagedSession {
       changed = true;
     }
     return changed;
+  }
+
+  /**
+   * Windows-only: `node-pty` reports a static `pty.process`, so the foreground command
+   * name is derived from OSC 633 (`633;E` command line while `inCommand`; reverted to the
+   * shell basename when `633;D` / the prompt returns).
+   */
+  private applyOscProcessName(
+    wasInCommand: boolean,
+    previousCommandLine: string | undefined,
+  ): boolean {
+    if (process.platform !== 'win32') {
+      return false;
+    }
+    const commandLine = this.osc633.commandLine;
+    if (!this.osc633.inCommand) {
+      this.oscForegroundProcessName = undefined;
+    } else if (!wasInCommand || commandLine !== previousCommandLine) {
+      this.oscForegroundProcessName =
+        commandLine === undefined ? undefined : extractCommandProcessName(commandLine);
+    }
+    const nextProcessName =
+      this.osc633.inCommand && this.oscForegroundProcessName !== undefined
+        ? this.oscForegroundProcessName
+        : this.defaultProcessName;
+    if (nextProcessName !== this.processName) {
+      this.processName = nextProcessName;
+      return true;
+    }
+    return false;
   }
 
   public dispose(): void {

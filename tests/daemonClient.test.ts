@@ -364,9 +364,15 @@ describe('DaemonClient failure handling', () => {
       logger: () => undefined,
     });
 
+    const reconnectEvents: number[] = [];
+    const reconnectSub = client.onReconnect(() => {
+      reconnectEvents.push(Date.now());
+    });
+
     try {
       await client.ping();
       expect(fake.connections()).toBe(1);
+      expect(reconnectEvents).toHaveLength(0);
 
       // Simulate the daemon crashing: the client socket closes unexpectedly.
       sockets[0]?.destroy();
@@ -376,7 +382,10 @@ describe('DaemonClient failure handling', () => {
       const pong = await client.ping();
       expect(pong.type).toBe('pong');
       expect(fake.connections()).toBeGreaterThanOrEqual(2);
+      await waitFor(() => reconnectEvents.length >= 1, 2000, 'onReconnect listener');
+      expect(reconnectEvents.length).toBeGreaterThanOrEqual(1);
     } finally {
+      reconnectSub.dispose();
       client.dispose();
       await fake.close();
     }

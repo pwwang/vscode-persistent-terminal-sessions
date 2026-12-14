@@ -83,6 +83,7 @@ export class DaemonClient {
 
   private readonly pending = new Map<string, PendingRequest>();
   private readonly listeners = new Set<(event: DaemonEvent) => void>();
+  private readonly reconnectListeners = new Set<() => void>();
 
   private seq = 0;
   private disposed = false;
@@ -106,6 +107,20 @@ export class DaemonClient {
     return {
       dispose: (): void => {
         this.listeners.delete(listener);
+      },
+    };
+  }
+
+  /**
+   * Registers a listener fired whenever the auto-reconnect loop successfully establishes
+   * a new socket connection after an unexpected drop. Dispose the returned handle to
+   * unsubscribe.
+   */
+  public onReconnect(listener: () => void): Disposable {
+    this.reconnectListeners.add(listener);
+    return {
+      dispose: (): void => {
+        this.reconnectListeners.delete(listener);
       },
     };
   }
@@ -236,6 +251,7 @@ export class DaemonClient {
     }
     this.rejectAllPending(new Error('DaemonClient disposed'));
     this.listeners.clear();
+    this.reconnectListeners.clear();
   }
 
   // ---- Internals ----
@@ -462,6 +478,7 @@ export class DaemonClient {
       this.ensureConnected().then(
         () => {
           this.log('DaemonClient: reconnected to daemon');
+          this.emitReconnect();
         },
         (err: unknown) => {
           this.log(`DaemonClient: reconnect attempt failed: ${errorMessage(err)}`);
@@ -470,6 +487,16 @@ export class DaemonClient {
       );
     }, delayMs);
     this.reconnectTimer.unref?.();
+  }
+
+  private emitReconnect(): void {
+    for (const listener of [...this.reconnectListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        this.log(`DaemonClient: reconnect listener failed: ${errorMessage(err)}`);
+      }
+    }
   }
 
   private clearReconnectTimer(): void {

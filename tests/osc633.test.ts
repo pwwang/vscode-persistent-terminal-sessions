@@ -98,6 +98,21 @@ describe('osc633', () => {
       expect(state.lastExitCode).toBe(127);
     });
 
+    it('clears the tracked command line when the command finishes (633;D)', () => {
+      const state = createInitialOsc633State();
+      applyOsc633Sequence(state, 'E;python train.py;nonce-1');
+      applyOsc633Sequence(state, 'C');
+      expect(state.commandLine).toBe('python train.py');
+
+      expect(applyOsc633Sequence(state, 'D;0')).toEqual({ changed: true });
+      expect(state.commandLine).toBeUndefined();
+      expect(state.inCommand).toBe(false);
+
+      // A later C without a fresh E must not resurrect the previous command line.
+      applyOsc633Sequence(state, 'C');
+      expect(state.commandLine).toBeUndefined();
+    });
+
     it('tracks P;Key=Val properties including Cwd and rich shell integration flags', () => {
       const state = createInitialOsc633State();
 

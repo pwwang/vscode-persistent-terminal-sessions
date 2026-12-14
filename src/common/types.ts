@@ -19,6 +19,12 @@ export interface SessionInfo {
   lastActivityAt: number;
   attachedClients: number;
   alive: boolean;
+  /**
+   * Shell integration nonce the session was created with (in-memory only: same lifetime
+   * as the PTY, never persisted to disk). Lets reattached terminals after reload / quit /
+   * second window pass the exact matching nonce to `window.createTerminal`.
+   */
+  shellIntegrationNonce?: string;
 }
 
 export interface ProxyTargets {
@@ -63,4 +69,6 @@ export interface CreateSessionParams {
   rows: number;
   scrollbackLines?: number;
   proxyTargets?: ProxyTargets;
+  /** Shell integration nonce used when the session was launched (echoed back in `getInfo`). */
+  shellIntegrationNonce?: string;
 }

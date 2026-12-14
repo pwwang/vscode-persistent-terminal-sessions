@@ -37,17 +37,18 @@ export function buildSessionTooltip(session: SessionInfo): vscode.MarkdownString
 export class SessionItem extends vscode.TreeItem {
   public readonly session: SessionInfo;
 
-  constructor(session: SessionInfo) {
+  constructor(session: SessionInfo, attachedLocally?: boolean) {
     super(session.name, vscode.TreeItemCollapsibleState.None);
     this.session = session;
     this.id = `session:${session.id}`;
-    this.description = describeSession(session);
+    this.description = describeSession(session, attachedLocally);
     this.tooltip = buildSessionTooltip(session);
+    const attached = attachedLocally ?? isSessionAttached(session);
     this.iconPath = new vscode.ThemeIcon(
-      isSessionAttached(session) ? 'terminal' : 'debug-disconnect',
+      session.alive && attached ? 'terminal' : 'debug-disconnect',
     );
     // package.json `view/item/context` menus key off these values.
-    this.contextValue = sessionContextValue(session);
+    this.contextValue = sessionContextValue(session, attachedLocally);
     this.command = {
       command: 'persistentTerminals.attachSession',
       arguments: [session.id],
@@ -78,6 +79,12 @@ export interface SessionsTreeProviderOptions {
   workspaceId: string;
   logger?: (msg: string) => void;
   debounceMs?: number;
+  /**
+   * Returns whether `sessionId` is currently attached in THIS window (i.e. this window
+   * hosts its terminal). When provided, the tree distinguishes local attachment from
+   * sessions attached only in other VS Code windows.
+   */
+  isAttachedLocally?: (sessionId: string) => boolean;
 }
 
 /**
@@ -137,7 +144,9 @@ export class SessionsTreeProvider
       return items;
     }
     if (element instanceof SessionGroupItem) {
-      return element.sessions.map((session) => new SessionItem(session));
+      return element.sessions.map(
+        (session) => new SessionItem(session, this.options.isAttachedLocally?.(session.id)),
+      );
     }
     return [];
   }
@@ -190,6 +199,18 @@ export class SessionsTreeProvider
       return;
     }
     this.sessions = [];
+    this.changeEmitter.fire();
+  }
+
+  /**
+   * Re-renders the tree from cached session metadata without talking to the daemon.
+   * Called when local attachment changes (TerminalManager attach/detach) so the status
+   * icon and context menus flip immediately instead of waiting for a debounced refresh.
+   */
+  public refreshLocalState(): void {
+    if (this.disposed || this.suspended) {
+      return;
+    }
     this.changeEmitter.fire();
   }
 

@@ -4,11 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { computeWorkspaceId, getDaemonLogPath, type PathContext } from '../common/paths.js';
-import type { PlatformSpawnStrategy, ProxyTargets } from '../common/types.js';
+import type { PlatformSpawnStrategy, SessionInfo } from '../common/types.js';
 import { DaemonClient } from './daemonClient.js';
 import { SessionsTreeProvider, SessionGroupItem, SessionItem, type SessionTreeItem } from './sidebarProvider.js';
-import { isSessionAttached } from './sessionTreeModel.js';
+import { attachmentStateLabel, nextFolderSessionName } from './sessionTreeModel.js';
 import { TerminalManager } from './terminalManager.js';
+import { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
+
+export { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
 
 const CLIENT_ID_SECRET_KEY = 'persistentTerminals.clientId';
 const SESSIONS_VIEW_ID = 'persistentTerminals.sessionsView';
@@ -136,13 +139,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     logger: log,
   });
 
-  const treeProvider = new SessionsTreeProvider({ client, workspaceId, logger: log });
+  const treeProvider = new SessionsTreeProvider({
+    client,
+    workspaceId,
+    logger: log,
+    // Local-attachment tracking: only sessions hosted by THIS window count as attached.
+    isAttachedLocally: (sessionId) => terminalManager.hasSession(sessionId),
+  });
   const treeView = vscode.window.createTreeView<SessionTreeItem>(SESSIONS_VIEW_ID, {
     treeDataProvider: treeProvider,
     showCollapseAll: true,
   });
   context.subscriptions.push(treeView, treeProvider, terminalManager, client);
   context.subscriptions.push(terminalManager.registerTerminalProfileProvider());
+  // Flip sidebar icons/context actions immediately when a terminal is attached or
+  // detached locally (no waiting for the daemon-event refresh debounce).
+  context.subscriptions.push(
+    terminalManager.onDidChangeAttachments(() => treeProvider.refreshLocalState()),
+  );
 
   const registerCommand = (
     commandId: string,
@@ -180,10 +194,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       .getConfiguration('persistentTerminals')
       .get<'create' | 'pick'>('explorerFolderBehavior', 'create');
     if (behavior === 'pick') {
-      await pickOrCreateInFolder(folder, client, treeProvider, terminalManager);
-    } else {
-      await terminalManager.newSession({ cwd: folder });
+      // pickOrCreateInFolder refreshes the tree itself (single refresh, no duplicate).
+      await pickOrCreateInFolder(folder, workspaceId, client, treeProvider, terminalManager);
+      return;
     }
+    const sessions = await listSessionsForName(client, log);
+    await terminalManager.newSession({
+      cwd: folder,
+      name: nextFolderSessionName(folder, sessions, workspaceId),
+    });
     await treeProvider.refresh();
   });
 
@@ -207,7 +226,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   registerCommand('persistentTerminals.newSessionHere', async (arg) => {
     const sessionId = resolveSessionArg(arg);
     const info = sessionId ? await terminalManager.lookupSession(sessionId) : undefined;
-    await terminalManager.newSession({ cwd: info?.cwd ?? workspaceRoot });
+    const folder = info?.cwd ?? workspaceRoot;
+    const sessions = await listSessionsForName(client, log);
+    await terminalManager.newSession({
+      cwd: folder,
+      name: nextFolderSessionName(folder, sessions, workspaceId),
+    });
     await treeProvider.refresh();
   });
 
@@ -311,21 +335,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // `viewItem` context values (`sessionAttached` / `sessionDetached`) are set on each
   // SessionItem.contextValue, which is what package.json's inline icon `when` clauses read.
 
-  const proxyTargets: ProxyTargets = {
-    cli: process.env.VSCODE_IPC_HOOK_CLI ?? null,
-    git: process.env.VSCODE_GIT_IPC_HANDLE ?? null,
-    ssh: process.env.SSH_AUTH_SOCK ?? null,
-  };
-
   const startup = (async (): Promise<void> => {
-    void terminalManager.refreshBootstrapEnv();
-    try {
-      const endpoints = await client.updateProxies(workspaceId, proxyTargets);
-      log(`IPC proxies ready: ${Object.keys(endpoints).join(', ') || 'none'}`);
-    } catch (err) {
-      log(`updateProxies failed at startup: ${errorMessage(err)}`);
+    // 1. Push whatever non-empty proxy targets the extension host env has right now.
+    //    Absent variables are OMITTED (never sent as null) so we cannot wipe targets that
+    //    only the bootstrap terminal / another path registered.
+    const hostTargets = collectNonEmptyProxyTargets(process.env);
+    if (Object.keys(hostTargets).length > 0) {
+      try {
+        const endpoints = await client.updateProxies(workspaceId, hostTargets);
+        log(`IPC proxies ready: ${Object.keys(endpoints).join(', ') || 'none'}`);
+      } catch (err) {
+        log(`updateProxies failed at startup: ${errorMessage(err)}`);
+      }
     }
+
     await treeProvider.refresh();
+
+    // 2. Capture VS Code's integrated-terminal env (a hidden bootstrap terminal sees the
+    //    real VSCODE_GIT_IPC_HANDLE and fresh IPC/SSH sockets) and merge its non-empty
+    //    targets over the host ones, letting bootstrap values win per key.
+    try {
+      const bootstrap = await terminalManager.refreshBootstrapEnv();
+      const mergedTargets = mergeProxyTargets(
+        collectNonEmptyProxyTargets(process.env),
+        collectNonEmptyProxyTargets(bootstrap?.env ?? {}),
+      );
+      if (Object.keys(mergedTargets).length > 0) {
+        const endpoints = await client.updateProxies(workspaceId, mergedTargets);
+        log(`IPC proxies refreshed from bootstrap env: ${Object.keys(endpoints).join(', ') || 'none'}`);
+      }
+    } catch (err) {
+      log(`bootstrap env proxy refresh failed at startup: ${errorMessage(err)}`);
+    }
+
     try {
       await terminalManager.autoReattach();
       await treeProvider.refresh();
@@ -343,8 +385,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 }
 
+async function listSessionsForName(
+  client: DaemonClient,
+  log: (msg: string) => void,
+): Promise<SessionInfo[]> {
+  try {
+    return await client.list();
+  } catch (err) {
+    log(`Failed to list sessions while choosing a folder terminal name: ${errorMessage(err)}`);
+    return [];
+  }
+}
+
 async function pickOrCreateInFolder(
   folder: string,
+  workspaceId: string,
   client: DaemonClient,
   treeProvider: SessionsTreeProvider,
   terminalManager: TerminalManager,
@@ -354,6 +409,14 @@ async function pickOrCreateInFolder(
   const inFolder = sessions.filter(
     (session) => session.alive && normalizeFsPath(session.cwd) === target,
   );
+  const newSessionName = nextFolderSessionName(folder, sessions, workspaceId);
+
+  // Nothing to pick from: create a folder-named session directly (no 1-item QuickPick).
+  if (inFolder.length === 0) {
+    await terminalManager.newSession({ cwd: folder, name: newSessionName });
+    await treeProvider.refresh();
+    return;
+  }
 
   interface FolderPick extends vscode.QuickPickItem {
     sessionId?: string;
@@ -361,7 +424,7 @@ async function pickOrCreateInFolder(
 
   const picks: FolderPick[] = inFolder.map((session) => ({
     label: `$(terminal) ${session.name}`,
-    description: isSessionAttached(session) ? 'attached' : 'detached',
+    description: attachmentStateLabel(session, terminalManager.hasSession(session.id)),
     detail: session.cwd,
     sessionId: session.id,
   }));
@@ -376,7 +439,7 @@ async function pickOrCreateInFolder(
   if (choice.sessionId) {
     await terminalManager.attachSession(choice.sessionId);
   } else {
-    await terminalManager.newSession({ cwd: folder });
+    await terminalManager.newSession({ cwd: folder, name: newSessionName });
   }
   await treeProvider.refresh();
 }

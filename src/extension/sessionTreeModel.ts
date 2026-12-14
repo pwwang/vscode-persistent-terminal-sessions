@@ -23,8 +23,12 @@ export function isSessionAttached(session: SessionInfo): boolean {
 }
 
 /** `contextValue` consumed by package.json `viewItem == sessionAttached|sessionDetached` menus. */
-export function sessionContextValue(session: SessionInfo): SessionContextValue {
-  return isSessionAttached(session) ? 'sessionAttached' : 'sessionDetached';
+export function sessionContextValue(
+  session: SessionInfo,
+  attachedLocally?: boolean,
+): SessionContextValue {
+  const attached = attachedLocally ?? isSessionAttached(session);
+  return session.alive && attached ? 'sessionAttached' : 'sessionDetached';
 }
 
 /** Last path segment of a Windows or POSIX path ("" -> ""). */
@@ -38,11 +42,30 @@ export function basenameOfPath(value: string): string {
 }
 
 /**
+ * Human label for a session's attachment state.
+ * - with `attachedLocally`: `attached` (this window), `attached (other window)` (alive
+ *   with remote clients only) or `detached`;
+ * - without it (backwards compatible): the global `attached` / `detached` heuristic.
+ */
+export function attachmentStateLabel(session: SessionInfo, attachedLocally?: boolean): string {
+  if (attachedLocally === undefined) {
+    return isSessionAttached(session) ? 'attached' : 'detached';
+  }
+  if (attachedLocally) {
+    return 'attached';
+  }
+  if (session.alive && session.attachedClients > 0) {
+    return 'attached (other window)';
+  }
+  return 'detached';
+}
+
+/**
  * One-line tree description: attached state, basename of the live cwd and the current
  * foreground process name, e.g. `attached · my-project · pwsh`.
  */
-export function describeSession(session: SessionInfo): string {
-  const parts: string[] = [isSessionAttached(session) ? 'attached' : 'detached'];
+export function describeSession(session: SessionInfo, attachedLocally?: boolean): string {
+  const parts: string[] = [attachmentStateLabel(session, attachedLocally)];
   const dirName = basenameOfPath(session.cwd);
   if (dirName.length > 0) {
     parts.push(dirName);
@@ -52,6 +75,40 @@ export function describeSession(session: SessionInfo): string {
     parts.push(processName);
   }
   return parts.join(' · ');
+}
+
+/**
+ * Picks the display name for a new terminal opened in `folderPath`: the folder basename
+ * (`<folder>`), or `<folder>-2`, `<folder>-3`, ... when that name is already taken by
+ * another alive session. Names are compared case-insensitively (so `Api` and `api` never
+ * visually collide) and scoped to `workspaceId` when provided.
+ */
+export function nextFolderSessionName(
+  folderPath: string,
+  existingSessions: readonly SessionInfo[],
+  workspaceId?: string,
+): string {
+  const basename = basenameOfPath(folderPath).trim();
+  const base = basename.length === 0 || /^[\\/]+$/.test(basename) ? 'terminal' : basename;
+  const taken = new Set<string>();
+  for (const session of existingSessions) {
+    if (!session.alive) {
+      continue;
+    }
+    if (workspaceId !== undefined && session.workspaceId !== workspaceId) {
+      continue;
+    }
+    taken.add(session.name.trim().toLowerCase());
+  }
+  if (!taken.has(base.toLowerCase())) {
+    return base;
+  }
+  for (let suffix = 2; ; suffix += 1) {
+    const candidate = `${base}-${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
 }
 
 function compareSessions(a: SessionInfo, b: SessionInfo): number {
