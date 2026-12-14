@@ -32,10 +32,23 @@ const daemonConfig = {
   external: ['node-pty'],
 };
 
+/**
+ * Tiny hidden-terminal stub used by envCapture.ts to capture the env VS Code prepares for
+ * integrated terminals. Bundled separately so it can run with ELECTRON_RUN_AS_NODE=1.
+ *
+ * @type {esbuild.BuildOptions}
+ */
+const bootstrapStubConfig = {
+  ...sharedOptions,
+  entryPoints: ['src/extension/bootstrapStub.ts'],
+  outfile: 'dist/bootstrapStub.js',
+};
+
 async function main() {
   const configs = [daemonConfig];
   if (!daemonOnly && fs.existsSync('src/extension/extension.ts')) {
     configs.unshift(extensionConfig);
+    configs.push(bootstrapStubConfig);
   }
 
   if (watch) {

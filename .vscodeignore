@@ -10,6 +10,6 @@ tsconfig.json
 vitest.config.ts
 esbuild.mjs
 *.vsix
-*.map
+**/*.map
 node_modules/**
 !node_modules/node-pty/**

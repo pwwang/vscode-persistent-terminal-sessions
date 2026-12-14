@@ -1,0 +1,395 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as vscode from 'vscode';
+import { computeWorkspaceId, getDaemonLogPath, type PathContext } from '../common/paths.js';
+import type { PlatformSpawnStrategy, ProxyTargets } from '../common/types.js';
+import { DaemonClient } from './daemonClient.js';
+import { SessionsTreeProvider, SessionGroupItem, SessionItem, type SessionTreeItem } from './sidebarProvider.js';
+import { isSessionAttached } from './sessionTreeModel.js';
+import { TerminalManager } from './terminalManager.js';
+
+const CLIENT_ID_SECRET_KEY = 'persistentTerminals.clientId';
+const SESSIONS_VIEW_ID = 'persistentTerminals.sessionsView';
+
+let deactivateHandler: (() => Promise<void>) | undefined;
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function normalizeFsPath(value: string): string {
+  let normalized = value.trim().replace(/\\/g, '/');
+  normalized = normalized.replace(/\/+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+/** Session id from a tree item (context menu) or a raw id (item.command / internal calls). */
+function resolveSessionArg(arg: unknown): string | undefined {
+  if (typeof arg === 'string' && arg.length > 0) {
+    return arg;
+  }
+  if (arg instanceof SessionItem) {
+    return arg.session.id;
+  }
+  if (arg instanceof SessionGroupItem) {
+    return undefined;
+  }
+  if (typeof arg === 'object' && arg !== null && 'session' in arg) {
+    const candidate = (arg as { session?: unknown }).session;
+    if (typeof candidate === 'object' && candidate !== null && 'id' in candidate) {
+      const id = (candidate as { id?: unknown }).id;
+      if (typeof id === 'string') {
+        return id;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Folder path from an Explorer context-menu argument (Uri, Uri[], string, { resourceUri }). */
+function resolveFolderArg(arg: unknown): string | undefined {
+  if (arg instanceof vscode.Uri) {
+    return arg.fsPath;
+  }
+  if (typeof arg === 'string' && arg.length > 0) {
+    return arg;
+  }
+  if (Array.isArray(arg) && arg.length > 0) {
+    return resolveFolderArg(arg[0]);
+  }
+  if (typeof arg === 'object' && arg !== null && 'resourceUri' in arg) {
+    const uri = (arg as { resourceUri?: unknown }).resourceUri;
+    if (uri instanceof vscode.Uri) {
+      return uri.fsPath;
+    }
+  }
+  return undefined;
+}
+
+async function getOrCreateClientId(
+  context: vscode.ExtensionContext,
+  log: (msg: string) => void,
+): Promise<string> {
+  try {
+    const existing = await context.secrets.get(CLIENT_ID_SECRET_KEY);
+    if (existing && existing.trim().length > 0) {
+      return existing.trim();
+    }
+    const created = crypto.randomUUID();
+    await context.secrets.store(CLIENT_ID_SECRET_KEY, created);
+    return created;
+  } catch (err) {
+    log(`secrets unavailable (${errorMessage(err)}); using an ephemeral client id`);
+    return crypto.randomUUID();
+  }
+}
+
+/** Modal prompt used by the launcher when Linux user lingering is required for systemd-run. */
+async function promptEnableLinger(): Promise<boolean> {
+  const choice = await vscode.window.showWarningMessage(
+    'Persistent Terminals wants to run its background daemon with systemd user lingering so sessions survive logout and SSH disconnect. Allow running "loginctl enable-linger"?',
+    { modal: true },
+    'Enable Lingering',
+  );
+  return choice === 'Enable Lingering';
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const output = vscode.window.createOutputChannel('Persistent Terminals');
+  const log = (msg: string): void => {
+    output.appendLine(`[${new Date().toISOString()}] ${msg}`);
+  };
+  context.subscriptions.push(output);
+
+  const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+  const workspaceId = computeWorkspaceId(folders);
+  const workspaceRoot = folders[0] ?? os.homedir();
+  const workspaceName =
+    vscode.workspace.name ?? (folders.length > 0 ? path.basename(workspaceRoot) : 'no-workspace');
+  const clientId = await getOrCreateClientId(context, log);
+  const config = vscode.workspace.getConfiguration('persistentTerminals');
+  const configuredInstanceId = config.get<string>('instanceId', '').trim();
+  const pathCtx: PathContext | undefined =
+    configuredInstanceId.length > 0 ? { instanceId: configuredInstanceId } : undefined;
+  log(
+    `Activating Persistent Terminals: workspaceId=${workspaceId} root=${workspaceRoot} clientId=${clientId} appRoot=${vscode.env.appRoot}`,
+  );
+
+  const client = new DaemonClient({
+    daemonScriptPath: path.join(context.extensionPath, 'dist', 'daemon.js'),
+    vscodeAppRoot: vscode.env.appRoot,
+    linuxSpawnStrategy: config.get<PlatformSpawnStrategy>('linuxSpawnStrategy', 'auto'),
+    onNeedLinger: promptEnableLinger,
+    logger: log,
+    ...(pathCtx === undefined ? {} : { pathCtx }),
+  });
+
+  const terminalManager = new TerminalManager({
+    context,
+    client,
+    clientId,
+    workspaceId,
+    workspaceName,
+    workspaceRoot,
+    logger: log,
+  });
+
+  const treeProvider = new SessionsTreeProvider({ client, workspaceId, logger: log });
+  const treeView = vscode.window.createTreeView<SessionTreeItem>(SESSIONS_VIEW_ID, {
+    treeDataProvider: treeProvider,
+    showCollapseAll: true,
+  });
+  context.subscriptions.push(treeView, treeProvider, terminalManager, client);
+  context.subscriptions.push(terminalManager.registerTerminalProfileProvider());
+
+  const registerCommand = (
+    commandId: string,
+    handler: (...args: unknown[]) => Promise<void> | void,
+  ): void => {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(commandId, async (...args: unknown[]) => {
+        try {
+          await handler(...args);
+        } catch (err) {
+          const message = errorMessage(err);
+          log(`Command ${commandId} failed: ${message}`);
+          void vscode.window.showErrorMessage(`Persistent Terminals: ${message}`);
+        }
+      }),
+    );
+  };
+
+  // ---- Commands (ids and viewItem context values match package.json exactly) ----
+
+  registerCommand('persistentTerminals.newSession', async () => {
+    await terminalManager.newSession({ cwd: workspaceRoot });
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.openInFolder', async (arg) => {
+    const folder = resolveFolderArg(arg);
+    if (!folder) {
+      void vscode.window.showWarningMessage(
+        'Persistent Terminals: select a folder in the Explorer first.',
+      );
+      return;
+    }
+    const behavior = vscode.workspace
+      .getConfiguration('persistentTerminals')
+      .get<'create' | 'pick'>('explorerFolderBehavior', 'create');
+    if (behavior === 'pick') {
+      await pickOrCreateInFolder(folder, client, treeProvider, terminalManager);
+    } else {
+      await terminalManager.newSession({ cwd: folder });
+    }
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.attachSession', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    await terminalManager.attachSession(sessionId);
+  });
+
+  registerCommand('persistentTerminals.detachSession', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    await terminalManager.detachSession(sessionId);
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.newSessionHere', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    const info = sessionId ? await terminalManager.lookupSession(sessionId) : undefined;
+    await terminalManager.newSession({ cwd: info?.cwd ?? workspaceRoot });
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.renameSession', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    const current =
+      (await terminalManager.lookupSession(sessionId))?.name ??
+      treeProvider.findSession(sessionId)?.name ??
+      '';
+    const next = await vscode.window.showInputBox({
+      prompt: 'New name for the persistent terminal session',
+      value: current,
+      validateInput: (value) => (value.trim().length === 0 ? 'Name cannot be empty' : undefined),
+    });
+    if (next === undefined) {
+      return;
+    }
+    const trimmed = next.trim();
+    if (trimmed.length === 0 || trimmed === current) {
+      return;
+    }
+    await client.rename(sessionId, trimmed);
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.killSession', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    await terminalManager.killSession(sessionId);
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.killAllDetached', async () => {
+    await terminalManager.killAllDetached();
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.copyCwd', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    const cwd =
+      (await terminalManager.lookupSession(sessionId))?.cwd ?? treeProvider.findSession(sessionId)?.cwd;
+    if (!cwd) {
+      void vscode.window.showWarningMessage(
+        'Persistent Terminals: that session no longer exists (it may have exited).',
+      );
+      return;
+    }
+    await vscode.env.clipboard.writeText(cwd);
+    vscode.window.setStatusBarMessage(`Copied working directory: ${cwd}`, 2500);
+  });
+
+  registerCommand('persistentTerminals.refresh', async () => {
+    await terminalManager.refreshProcessNames();
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.reattachAll', async () => {
+    await terminalManager.reattachAll();
+    await treeProvider.refresh();
+  });
+
+  registerCommand('persistentTerminals.showDaemonLog', async () => {
+    const logPath = getDaemonLogPath(pathCtx);
+    if (!fs.existsSync(logPath)) {
+      void vscode.window.showInformationMessage(
+        `Persistent Terminals: no daemon log exists yet at ${logPath}.`,
+      );
+      return;
+    }
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(logPath));
+    await vscode.window.showTextDocument(doc, { preview: true });
+  });
+
+  registerCommand('persistentTerminals.stopDaemon', async () => {
+    const choice = await vscode.window.showWarningMessage(
+      'Stop the Persistent Terminals background daemon? This kills ALL persistent terminal sessions, including ones opened from other windows.',
+      { modal: true },
+      'Stop Daemon',
+    );
+    if (choice !== 'Stop Daemon') {
+      return;
+    }
+    log('stopDaemon: shutting down daemon with killSessions=true');
+    await client.shutdown(true);
+    // The daemon broadcasts daemonShuttingDown, which closes our terminal tabs; suspend
+    // event-driven refreshes (so none of them respawns the daemon) and clear the tree
+    // locally — calling refresh() here would talk to the daemon again.
+    treeProvider.suspend();
+    treeProvider.clear();
+  });
+
+  // ---- Startup: proxies, session list, auto-reattach ----
+  // `viewItem` context values (`sessionAttached` / `sessionDetached`) are set on each
+  // SessionItem.contextValue, which is what package.json's inline icon `when` clauses read.
+
+  const proxyTargets: ProxyTargets = {
+    cli: process.env.VSCODE_IPC_HOOK_CLI ?? null,
+    git: process.env.VSCODE_GIT_IPC_HANDLE ?? null,
+    ssh: process.env.SSH_AUTH_SOCK ?? null,
+  };
+
+  const startup = (async (): Promise<void> => {
+    void terminalManager.refreshBootstrapEnv();
+    try {
+      const endpoints = await client.updateProxies(workspaceId, proxyTargets);
+      log(`IPC proxies ready: ${Object.keys(endpoints).join(', ') || 'none'}`);
+    } catch (err) {
+      log(`updateProxies failed at startup: ${errorMessage(err)}`);
+    }
+    await treeProvider.refresh();
+    try {
+      await terminalManager.autoReattach();
+      await treeProvider.refresh();
+    } catch (err) {
+      log(`autoReattach failed: ${errorMessage(err)}`);
+    }
+  })();
+
+  deactivateHandler = async (): Promise<void> => {
+    await startup.catch(() => undefined);
+    // Best-effort: persist the layout, then detach every terminal. NEVER kill.
+    await terminalManager.shutdown();
+    client.dispose();
+    log('Deactivated Persistent Terminals (sessions detached, left running).');
+  };
+}
+
+async function pickOrCreateInFolder(
+  folder: string,
+  client: DaemonClient,
+  treeProvider: SessionsTreeProvider,
+  terminalManager: TerminalManager,
+): Promise<void> {
+  const target = normalizeFsPath(folder);
+  const sessions = await client.list();
+  const inFolder = sessions.filter(
+    (session) => session.alive && normalizeFsPath(session.cwd) === target,
+  );
+
+  interface FolderPick extends vscode.QuickPickItem {
+    sessionId?: string;
+  }
+
+  const picks: FolderPick[] = inFolder.map((session) => ({
+    label: `$(terminal) ${session.name}`,
+    description: isSessionAttached(session) ? 'attached' : 'detached',
+    detail: session.cwd,
+    sessionId: session.id,
+  }));
+  picks.push({ label: '$(add) New persistent terminal', description: folder });
+
+  const choice = await vscode.window.showQuickPick(picks, {
+    placeHolder: `Persistent terminal in ${folder}`,
+  });
+  if (!choice) {
+    return;
+  }
+  if (choice.sessionId) {
+    await terminalManager.attachSession(choice.sessionId);
+  } else {
+    await terminalManager.newSession({ cwd: folder });
+  }
+  await treeProvider.refresh();
+}
+
+export async function deactivate(): Promise<void> {
+  const handler = deactivateHandler;
+  deactivateHandler = undefined;
+  if (!handler) {
+    return;
+  }
+  try {
+    await handler();
+  } catch {
+    // Best-effort cleanup on shutdown; never throw from deactivate.
+  }
+}
