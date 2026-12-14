@@ -1,0 +1,354 @@
+{
+  "name": "persistent-terminals",
+  "displayName": "Persistent Terminals",
+  "description": "Native-feel persistent VS Code terminals that survive tab close, reload, SSH disconnect, and full quit — no tmux required.",
+  "version": "0.1.0",
+  "publisher": "pwwang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:persistentTerminals.sessionsView",
+    "onTerminalProfile:persistentTerminals.profile"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "persistentTerminals",
+          "title": "Persistent Terminals",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "persistentTerminals": [
+        {
+          "id": "persistentTerminals.sessionsView",
+          "name": "Sessions",
+          "contextualTitle": "Persistent Terminals"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "persistentTerminals.sessionsView",
+        "contents": "No persistent terminal sessions running.\n[New Persistent Terminal](command:persistentTerminals.newSession)\nTerminals stay alive in the background when you close a tab or quit VS Code."
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "persistentTerminals.profile",
+          "title": "Persistent Terminal",
+          "icon": "terminal"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "persistentTerminals.newSession",
+        "title": "New Persistent Terminal",
+        "category": "Persistent Terminals",
+        "icon": "$(add)"
+      },
+      {
+        "command": "persistentTerminals.openInFolder",
+        "title": "Open in Persistent Terminal",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "persistentTerminals.attachSession",
+        "title": "Attach / Focus Session",
+        "category": "Persistent Terminals",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "persistentTerminals.detachSession",
+        "title": "Detach Terminal (Keep Running)",
+        "category": "Persistent Terminals",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "persistentTerminals.newSessionHere",
+        "title": "New Persistent Terminal Here",
+        "category": "Persistent Terminals",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "persistentTerminals.renameSession",
+        "title": "Rename Session",
+        "category": "Persistent Terminals",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "persistentTerminals.killSession",
+        "title": "Kill Session",
+        "category": "Persistent Terminals",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "persistentTerminals.killAllDetached",
+        "title": "Kill All Detached Sessions",
+        "category": "Persistent Terminals"
+      },
+      {
+        "command": "persistentTerminals.copyCwd",
+        "title": "Copy Working Directory",
+        "category": "Persistent Terminals",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "persistentTerminals.refresh",
+        "title": "Refresh Sessions",
+        "category": "Persistent Terminals",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "persistentTerminals.reattachAll",
+        "title": "Reattach Workspace Sessions",
+        "category": "Persistent Terminals"
+      },
+      {
+        "command": "persistentTerminals.showDaemonLog",
+        "title": "Show Daemon Log",
+        "category": "Persistent Terminals"
+      },
+      {
+        "command": "persistentTerminals.stopDaemon",
+        "title": "Stop Background Daemon (Kills All Sessions)",
+        "category": "Persistent Terminals"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "persistentTerminals.openInFolder",
+          "when": "explorerResourceIsFolder",
+          "group": "navigation@30"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "persistentTerminals.newSession",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "persistentTerminals.refresh",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "persistentTerminals.reattachAll",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "persistentTerminals.killAllDetached",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "2_danger@1"
+        },
+        {
+          "command": "persistentTerminals.showDaemonLog",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "3_diag@1"
+        },
+        {
+          "command": "persistentTerminals.stopDaemon",
+          "when": "view == persistentTerminals.sessionsView",
+          "group": "3_diag@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "persistentTerminals.detachSession",
+          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "group": "inline@1"
+        },
+        {
+          "command": "persistentTerminals.attachSession",
+          "when": "view == persistentTerminals.sessionsView && viewItem == sessionDetached",
+          "group": "inline@1"
+        },
+        {
+          "command": "persistentTerminals.renameSession",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "inline@2"
+        },
+        {
+          "command": "persistentTerminals.killSession",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "inline@3"
+        },
+        {
+          "command": "persistentTerminals.attachSession",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "1_session@1"
+        },
+        {
+          "command": "persistentTerminals.detachSession",
+          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "group": "1_session@2"
+        },
+        {
+          "command": "persistentTerminals.newSessionHere",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "persistentTerminals.renameSession",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "persistentTerminals.copyCwd",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "2_edit@3"
+        },
+        {
+          "command": "persistentTerminals.killSession",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "3_danger@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "persistentTerminals.attachSession",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.detachSession",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.newSessionHere",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.killSession",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.copyCwd",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.openInFolder",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Persistent Terminals",
+      "properties": {
+        "persistentTerminals.autoReattachOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically reattach previously open workspace terminal sessions when VS Code starts."
+        },
+        "persistentTerminals.scrollbackLines": {
+          "type": "number",
+          "default": 10000,
+          "minimum": 100,
+          "maximum": 100000,
+          "description": "Number of scrollback lines retained by the background daemon for each persistent terminal session."
+        },
+        "persistentTerminals.shell": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Override the shell executable path for new persistent terminals. Leave empty to use VS Code's default shell."
+        },
+        "persistentTerminals.shellArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "description": "Additional arguments passed to the shell when launching new persistent terminals."
+        },
+        "persistentTerminals.explorerFolderBehavior": {
+          "type": "string",
+          "enum": [
+            "create",
+            "pick"
+          ],
+          "enumDescriptions": [
+            "Immediately create a new persistent terminal in the selected folder.",
+            "Show a quick pick to reuse an existing session in that folder or create a new one."
+          ],
+          "default": "create",
+          "description": "Controls behavior when invoking 'Open in Persistent Terminal' on an Explorer folder."
+        },
+        "persistentTerminals.confirmKillBusy": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prompt for confirmation before killing a persistent terminal session that appears to be running a foreground command."
+        },
+        "persistentTerminals.enableShellIntegration": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically inject VS Code shell integration scripts so CWD tracking and command decorations work across reloads."
+        },
+        "persistentTerminals.linuxSpawnStrategy": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "systemd-run",
+            "double-fork"
+          ],
+          "enumDescriptions": [
+            "Automatically use systemd-run --user when available with user lingering, otherwise double-fork.",
+            "Always launch the daemon via systemd-run --user.",
+            "Always launch the daemon using a detached double-fork."
+          ],
+          "default": "auto",
+          "scope": "machine",
+          "description": "Strategy used on Linux to keep the background daemon alive after SSH logout or VS Code quit."
+        },
+        "persistentTerminals.instanceId": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Optional daemon instance identifier to isolate multiple independent daemon instances for the same user."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "build:prod": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package": "npm run build:prod && vsce package"
+  },
+  "dependencies": {
+    "@xterm/addon-serialize": "^0.13.0",
+    "@xterm/headless": "^5.5.0",
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

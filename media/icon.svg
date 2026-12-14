@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Terminal window frame -->
+  <rect x="2.5" y="3.5" width="19" height="15" rx="2.5" />
+  <!-- Prompt chevron -->
+  <path d="M6.5 9.5L9.5 12L6.5 14.5" />
+  <!-- Persistence infinity loop inside prompt line -->
+  <path d="M12.2 13.5C11.4 13.5 10.8 12.8 10.8 12C10.8 11.2 11.4 10.5 12.2 10.5C13.3 10.5 14.2 13.5 15.6 13.5C16.4 13.5 17 12.8 17 12C17 11.2 16.4 10.5 15.6 10.5C14.5 10.5 13.6 13.5 12.2 13.5Z" />
+  <!-- Anchor base line indicating persistent background daemon -->
+  <path d="M8 21H16" />
+</svg>
