@@ -16,6 +16,8 @@ interface MenuContribution {
 }
 
 interface PackageManifest {
+  name: string;
+  publisher: string;
   icon?: string;
   activationEvents: string[];
   contributes: {
@@ -55,7 +57,7 @@ describe('extension manifest (package.json)', () => {
     );
     expect(entries).toHaveLength(1);
     const entry = entries[0];
-    expect(entry?.when).toContain('view == pwwang.persistent-terminals.sessionsView');
+    expect(entry?.when).toContain('view == pwwang.persistent-terminal-sessions.sessionsView');
     expect(entry?.when).toContain('viewItem == sessionAttached');
     expect(entry?.when).toContain('viewItem == sessionDetached');
   });
@@ -67,7 +69,7 @@ describe('extension manifest (package.json)', () => {
     expect(inline).toHaveLength(2);
     for (const entry of inline) {
       expect(entry.group).toBe('inline@2');
-      expect(entry.when).toContain('view == pwwang.persistent-terminals.sessionsView');
+      expect(entry.when).toContain('view == pwwang.persistent-terminal-sessions.sessionsView');
     }
     const whens = inline.map((entry) => entry.when ?? '');
     expect(whens.some((when) => when.includes('viewItem == sessionAttached'))).toBe(true);
@@ -143,8 +145,10 @@ describe('extension manifest (package.json)', () => {
     const views = manifest.contributes.views['persistentTerminals'] ?? [];
     expect(views).toHaveLength(1);
     const view = views[0];
-    expect(view?.id).toBe('pwwang.persistent-terminals.sessionsView');
-    expect(view?.id.startsWith('pwwang.persistent-terminals.')).toBe(true);
+    expect(manifest.name).toBe('persistent-terminal-sessions');
+    expect(view?.id).toBe('pwwang.persistent-terminal-sessions.sessionsView');
+    expect(view?.id).toBe(`${manifest.publisher}.${manifest.name}.sessionsView`);
+    expect(view?.id.startsWith(`${manifest.publisher}.${manifest.name}.`)).toBe(true);
     expect(manifest.contributes.viewsWelcome).toHaveLength(1);
     expect(manifest.contributes.viewsWelcome[0]?.view).toBe(view?.id);
   });
@@ -156,8 +160,9 @@ describe('extension manifest (package.json)', () => {
     ].filter((entry) => entry.when?.includes('view =='));
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) {
-      expect(entry.when).toContain('view == pwwang.persistent-terminals.sessionsView');
+      expect(entry.when).toContain('view == pwwang.persistent-terminal-sessions.sessionsView');
     }
     expect(manifestText).not.toContain(['persistentTerminals', 'sessionsView'].join('.'));
+    expect(manifestText).not.toContain('pwwang.persistent-terminals.');
   });
 });

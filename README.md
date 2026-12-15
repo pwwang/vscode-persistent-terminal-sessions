@@ -34,11 +34,11 @@ itself lives in a small detached Node.js daemon on the workspace host.
 ### From the `.vsix` (local)
 
 ```bash
-code --install-extension persistent-terminals-0.1.0.vsix
+code --install-extension persistent-terminal-sessions-0.1.0.vsix
 ```
 
 Or in VS Code: **Extensions** view → `...` menu → **Install from VSIX...** →
-`persistent-terminals-0.1.0.vsix`.
+`persistent-terminal-sessions-0.1.0.vsix`.
 
 ### Over Remote-SSH / WSL / Dev Containers
 
@@ -46,7 +46,7 @@ Because the extension is a *workspace* extension, install it **on the remote sid
 
 - **Remote-SSH:** in the Extensions view (connected to the host), click **Install in SSH:
   `<host>`** after opening the `.vsix` (or run `code --remote ssh-remote+<host>
-  --install-extension persistent-terminals-0.1.0.vsix` from a terminal that has `code`).
+  --install-extension persistent-terminal-sessions-0.1.0.vsix` from a terminal that has `code`).
 - **WSL:** open the distro window (e.g. *WSL: Ubuntu-24.04*) and install from VSIX there.
 - **Dev Containers:** install into the container (Extensions view → **Install in Dev
   Container**).
@@ -189,7 +189,7 @@ npm run build        # dev bundles + sourcemaps into dist/
 npm run build:prod   # minified production bundles into dist/
 npm run typecheck    # tsc --noEmit (strict, no implicit any)
 npm test             # vitest run: unit tests + real-PTY daemon E2E + live shell integration
-npm run package      # build:prod && vsce package -> persistent-terminals-0.1.0.vsix
+npm run package      # build:prod && vsce package -> persistent-terminal-sessions-0.1.0.vsix
 ```
 
 The test suite includes:
