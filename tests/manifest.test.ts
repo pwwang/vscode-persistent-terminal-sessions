@@ -17,12 +17,16 @@ interface MenuContribution {
 
 interface PackageManifest {
   icon?: string;
+  activationEvents: string[];
   contributes: {
     viewsContainers: {
       activitybar: Array<{ id: string; title?: string; icon: string }>;
     };
+    views: Record<string, Array<{ id: string; name?: string; contextualTitle?: string }>>;
+    viewsWelcome: Array<{ view: string; contents?: string }>;
     commands: CommandContribution[];
     menus: {
+      'view/title': MenuContribution[];
       'view/item/context': MenuContribution[];
       commandPalette: MenuContribution[];
     };
@@ -30,7 +34,8 @@ interface PackageManifest {
 }
 
 const manifestPath = fileURLToPath(new URL('../package.json', import.meta.url));
-const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PackageManifest;
+const manifestText = fs.readFileSync(manifestPath, 'utf8');
+const manifest = JSON.parse(manifestText) as PackageManifest;
 const mediaPath = (file: string) => fileURLToPath(new URL(`../media/${file}`, import.meta.url));
 
 describe('extension manifest (package.json)', () => {
@@ -50,7 +55,7 @@ describe('extension manifest (package.json)', () => {
     );
     expect(entries).toHaveLength(1);
     const entry = entries[0];
-    expect(entry?.when).toContain('view == persistentTerminals.sessionsView');
+    expect(entry?.when).toContain('view == pwwang.persistent-terminals.sessionsView');
     expect(entry?.when).toContain('viewItem == sessionAttached');
     expect(entry?.when).toContain('viewItem == sessionDetached');
   });
@@ -62,7 +67,7 @@ describe('extension manifest (package.json)', () => {
     expect(inline).toHaveLength(2);
     for (const entry of inline) {
       expect(entry.group).toBe('inline@2');
-      expect(entry.when).toContain('view == persistentTerminals.sessionsView');
+      expect(entry.when).toContain('view == pwwang.persistent-terminals.sessionsView');
     }
     const whens = inline.map((entry) => entry.when ?? '');
     expect(whens.some((when) => when.includes('viewItem == sessionAttached'))).toBe(true);
@@ -117,5 +122,33 @@ describe('extension manifest (package.json)', () => {
     );
     expect(container?.icon).toBe('media/icon.svg');
     expect(fs.existsSync(mediaPath('icon.svg'))).toBe(true);
+  });
+
+  it('declares only the onStartupFinished activation event (view and terminal profile events are implicit)', () => {
+    expect(manifest.activationEvents).toEqual(['onStartupFinished']);
+    expect(manifestText).not.toContain('onView:');
+    expect(manifestText).not.toContain('onTerminalProfile:');
+  });
+
+  it('namespaces the sessions view id with the extension identifier and matches viewsWelcome', () => {
+    const views = manifest.contributes.views['persistentTerminals'] ?? [];
+    expect(views).toHaveLength(1);
+    const view = views[0];
+    expect(view?.id).toBe('pwwang.persistent-terminals.sessionsView');
+    expect(view?.id.startsWith('pwwang.persistent-terminals.')).toBe(true);
+    expect(manifest.contributes.viewsWelcome).toHaveLength(1);
+    expect(manifest.contributes.viewsWelcome[0]?.view).toBe(view?.id);
+  });
+
+  it('references the namespaced view id in every view-related when clause and nowhere uses the legacy id', () => {
+    const entries = [
+      ...manifest.contributes.menus['view/title'],
+      ...manifest.contributes.menus['view/item/context'],
+    ].filter((entry) => entry.when?.includes('view =='));
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.when).toContain('view == pwwang.persistent-terminals.sessionsView');
+    }
+    expect(manifestText).not.toContain(['persistentTerminals', 'sessionsView'].join('.'));
   });
 });

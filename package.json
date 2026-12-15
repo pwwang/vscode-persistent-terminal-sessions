@@ -17,9 +17,7 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished",
-    "onView:persistentTerminals.sessionsView",
-    "onTerminalProfile:persistentTerminals.profile"
+    "onStartupFinished"
   ],
   "contributes": {
     "viewsContainers": {
@@ -34,7 +32,7 @@
     "views": {
       "persistentTerminals": [
         {
-          "id": "persistentTerminals.sessionsView",
+          "id": "pwwang.persistent-terminals.sessionsView",
           "name": "Sessions",
           "contextualTitle": "Persistent Terminals"
         }
@@ -42,7 +40,7 @@
     },
     "viewsWelcome": [
       {
-        "view": "persistentTerminals.sessionsView",
+        "view": "pwwang.persistent-terminals.sessionsView",
         "contents": "No persistent terminal sessions running.\n[New Persistent Terminal](command:persistentTerminals.newSession)\nTerminals stay alive in the background when you close a tab or quit VS Code."
       }
     ],
@@ -147,99 +145,99 @@
       "view/title": [
         {
           "command": "persistentTerminals.newSession",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "navigation@1"
         },
         {
           "command": "persistentTerminals.refresh",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "navigation@2"
         },
         {
           "command": "persistentTerminals.reattachAll",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "1_actions@1"
         },
         {
           "command": "persistentTerminals.killAllDetached",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "2_danger@1"
         },
         {
           "command": "persistentTerminals.showDaemonLog",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "3_diag@1"
         },
         {
           "command": "persistentTerminals.stopDaemon",
-          "when": "view == persistentTerminals.sessionsView",
+          "when": "view == pwwang.persistent-terminals.sessionsView",
           "group": "3_diag@2"
         }
       ],
       "view/item/context": [
         {
           "command": "persistentTerminals.detachSession",
-          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "when": "view == pwwang.persistent-terminals.sessionsView && viewItem == sessionAttached",
           "group": "inline@1"
         },
         {
           "command": "persistentTerminals.attachSession",
-          "when": "view == persistentTerminals.sessionsView && viewItem == sessionDetached",
+          "when": "view == pwwang.persistent-terminals.sessionsView && viewItem == sessionDetached",
           "group": "inline@1"
         },
         {
           "command": "persistentTerminals.revealCwd",
-          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "when": "view == pwwang.persistent-terminals.sessionsView && viewItem == sessionAttached",
           "group": "inline@2"
         },
         {
           "command": "persistentTerminals.revealCwd",
-          "when": "view == persistentTerminals.sessionsView && viewItem == sessionDetached",
+          "when": "view == pwwang.persistent-terminals.sessionsView && viewItem == sessionDetached",
           "group": "inline@2"
         },
         {
           "command": "persistentTerminals.renameSession",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "inline@3"
         },
         {
           "command": "persistentTerminals.killSession",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "inline@4"
         },
         {
           "command": "persistentTerminals.attachSession",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "1_session@1"
         },
         {
           "command": "persistentTerminals.detachSession",
-          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "when": "view == pwwang.persistent-terminals.sessionsView && viewItem == sessionAttached",
           "group": "1_session@2"
         },
         {
           "command": "persistentTerminals.newSessionHere",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "2_edit@1"
         },
         {
           "command": "persistentTerminals.renameSession",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "2_edit@2"
         },
         {
           "command": "persistentTerminals.copyCwd",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "2_edit@3"
         },
         {
           "command": "persistentTerminals.revealCwd",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "2_edit@4"
         },
         {
           "command": "persistentTerminals.killSession",
-          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "when": "view == pwwang.persistent-terminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "3_danger@1"
         }
       ],

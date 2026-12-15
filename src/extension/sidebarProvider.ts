@@ -88,7 +88,7 @@ export interface SessionsTreeProviderOptions {
 }
 
 /**
- * Sidebar `TreeDataProvider` for `persistentTerminals.sessionsView`: groups sessions into
+ * Sidebar `TreeDataProvider` for `pwwang.persistent-terminals.sessionsView`: groups sessions into
  * "Current Workspace" and "Other Sessions" and refreshes live from daemon events.
  */
 export class SessionsTreeProvider

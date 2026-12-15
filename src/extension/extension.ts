@@ -16,7 +16,7 @@ import { findContainingFolder } from './workspacePaths.js';
 export { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
 
 const CLIENT_ID_SECRET_KEY = 'persistentTerminals.clientId';
-const SESSIONS_VIEW_ID = 'persistentTerminals.sessionsView';
+const SESSIONS_VIEW_ID = 'pwwang.persistent-terminals.sessionsView';
 
 let deactivateHandler: (() => Promise<void>) | undefined;
 
