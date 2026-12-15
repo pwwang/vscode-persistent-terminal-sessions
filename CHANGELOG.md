@@ -35,4 +35,4 @@ First public release.
   `shellArgs`, `explorerFolderBehavior`, `confirmKillBusy`, `enableShellIntegration`,
   `linuxSpawnStrategy`, `instanceId`.
 
-[0.1.0]: https://github.com/pwwang/vscode-persistent-terminals/releases/tag/v0.1.0
+[0.1.0]: https://github.com/pwwang/vscode-persistent-terminal-sessions/releases/tag/v0.1.0

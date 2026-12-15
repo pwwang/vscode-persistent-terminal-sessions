@@ -407,7 +407,7 @@ export class TerminalManager implements vscode.Disposable {
     } catch (err) {
       const message = errorMessage(err);
       this.options.logger?.(`TerminalManager: newSession failed: ${message}`);
-      void vscode.window.showErrorMessage(`Persistent Terminals: failed to create session: ${message}`);
+      void vscode.window.showErrorMessage(`Persistent Terminal Sessions: failed to create session: ${message}`);
       return undefined;
     }
   }
@@ -471,7 +471,7 @@ export class TerminalManager implements vscode.Disposable {
     const info = await this.lookupSession(sessionId);
     if (!info || !info.alive) {
       void vscode.window.showWarningMessage(
-        'Persistent Terminals: that session no longer exists (it may have exited).',
+        'Persistent Terminal Sessions: that session no longer exists (it may have exited).',
       );
       return;
     }
@@ -489,7 +489,7 @@ export class TerminalManager implements vscode.Disposable {
     const entry = this.terminals.get(sessionId);
     if (!entry) {
       void vscode.window.showInformationMessage(
-        'Persistent Terminals: session is not attached in this window.',
+        'Persistent Terminal Sessions: session is not attached in this window.',
       );
       return;
     }
@@ -513,7 +513,7 @@ export class TerminalManager implements vscode.Disposable {
     const info = await this.lookupSession(sessionId);
     if (!info) {
       void vscode.window.showWarningMessage(
-        'Persistent Terminals: that session no longer exists (it may have exited).',
+        'Persistent Terminal Sessions: that session no longer exists (it may have exited).',
       );
       return false;
     }
@@ -539,7 +539,7 @@ export class TerminalManager implements vscode.Disposable {
     } catch (err) {
       const message = errorMessage(err);
       this.options.logger?.(`TerminalManager: kill failed for ${sessionId}: ${message}`);
-      void vscode.window.showErrorMessage(`Persistent Terminals: failed to kill session: ${message}`);
+      void vscode.window.showErrorMessage(`Persistent Terminal Sessions: failed to kill session: ${message}`);
       return false;
     }
   }
@@ -552,7 +552,7 @@ export class TerminalManager implements vscode.Disposable {
       sessions = await this.options.client.list();
     } catch (err) {
       void vscode.window.showErrorMessage(
-        `Persistent Terminals: failed to list sessions: ${errorMessage(err)}`,
+        `Persistent Terminal Sessions: failed to list sessions: ${errorMessage(err)}`,
       );
       return;
     }
@@ -561,7 +561,7 @@ export class TerminalManager implements vscode.Disposable {
       (session) => session.alive && session.attachedClients === 0 && !this.terminals.has(session.id),
     );
     if (detached.length === 0) {
-      void vscode.window.showInformationMessage('Persistent Terminals: no detached sessions to kill.');
+      void vscode.window.showInformationMessage('Persistent Terminal Sessions: no detached sessions to kill.');
       return;
     }
 
@@ -694,7 +694,7 @@ export class TerminalManager implements vscode.Disposable {
       sessions = await this.options.client.list(this.options.workspaceId);
     } catch (err) {
       void vscode.window.showErrorMessage(
-        `Persistent Terminals: failed to list sessions: ${errorMessage(err)}`,
+        `Persistent Terminal Sessions: failed to list sessions: ${errorMessage(err)}`,
       );
       return;
     }
@@ -788,7 +788,7 @@ export class TerminalManager implements vscode.Disposable {
           const message = errorMessage(err);
           this.options.logger?.(`TerminalManager: terminal profile failed: ${message}`);
           void vscode.window.showErrorMessage(
-            `Persistent Terminals: failed to start terminal: ${message}`,
+            `Persistent Terminal Sessions: failed to start terminal: ${message}`,
           );
           throw err instanceof Error ? err : new Error(message);
         }

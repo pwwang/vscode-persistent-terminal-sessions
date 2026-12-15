@@ -3,7 +3,7 @@
 # Requirements before this workflow can publish:
 #   - A Trusted Publishing policy on the Marketplace publisher `pwwang` with:
 #       Repository owner: pwwang
-#       Repository:       vscode-persistent-terminals
+#       Repository:       vscode-persistent-terminal-sessions
 #       Workflow:         publish.yml
 #       Environment:      (empty)
 #   - The job below runs on ubuntu-latest on purpose: packaging on Windows strips

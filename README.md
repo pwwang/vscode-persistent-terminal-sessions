@@ -1,4 +1,4 @@
-# Persistent Terminals
+# Persistent Terminal Sessions
 
 Native-feel persistent terminals for VS Code that survive closing the tab, reloading the
 window, an SSH disconnect, and quitting VS Code entirely — **without tmux, without a webview
@@ -62,7 +62,7 @@ survive closing the window, laptop sleep, VPN drops and full VS Code quits.
 
 ## Features & commands
 
-### Activity Bar → Persistent Terminals (Sessions view)
+### Activity Bar → Persistent Terminal Sessions (Sessions view)
 
 A movable Activity Bar view lists every daemon session, grouped into **Current Workspace**
 and **Other Sessions**:
@@ -228,7 +228,7 @@ git push origin main --tags
 Pushing a `v*` tag runs `.github/workflows/publish.yml` (typecheck → test → build:prod →
 `npx vsce publish --oidc`), which publishes through **Marketplace Trusted Publishing**: no PAT
 is stored anywhere. The publisher `pwwang` needs a Trusted Publishing policy with repository
-owner `pwwang`, repository `vscode-persistent-terminals`, workflow `publish.yml`, and an empty
+owner `pwwang`, repository `vscode-persistent-terminal-sessions`, workflow `publish.yml`, and an empty
 environment. To publish by hand instead, run `vsce package` on Linux/WSL, then upload the
 `.vsix` at <https://marketplace.visualstudio.com/manage>.
 
@@ -241,7 +241,7 @@ environment. To publish by hand instead, run `vsce package` on Linux/WSL, then u
 
 - **Show Daemon Log** (`persistentTerminals.showDaemonLog`) opens the daemon log (`daemon.log`
   in the runtime directory). The extension's own activation/command messages go to the
-  **Persistent Terminals** output channel.
+  **Persistent Terminal Sessions** output channel.
 - **Stop Background Daemon** (`persistentTerminals.stopDaemon`) shuts the daemon down and
   kills **all** persistent sessions (including ones opened from other windows). The next
   explicit command starts a fresh daemon.

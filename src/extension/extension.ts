@@ -94,7 +94,7 @@ async function getOrCreateClientId(
 /** Modal prompt used by the launcher when Linux user lingering is required for systemd-run. */
 async function promptEnableLinger(): Promise<boolean> {
   const choice = await vscode.window.showWarningMessage(
-    'Persistent Terminals wants to run its background daemon with systemd user lingering so sessions survive logout and SSH disconnect. Allow running "loginctl enable-linger"?',
+    'Persistent Terminal Sessions wants to run its background daemon with systemd user lingering so sessions survive logout and SSH disconnect. Allow running "loginctl enable-linger"?',
     { modal: true },
     'Enable Lingering',
   );
@@ -102,7 +102,7 @@ async function promptEnableLinger(): Promise<boolean> {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const output = vscode.window.createOutputChannel('Persistent Terminals');
+  const output = vscode.window.createOutputChannel('Persistent Terminal Sessions');
   const log = (msg: string): void => {
     output.appendLine(`[${new Date().toISOString()}] ${msg}`);
   };
@@ -128,7 +128,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const pathCtx: PathContext | undefined =
     configuredInstanceId.length > 0 ? { instanceId: configuredInstanceId } : undefined;
   log(
-    `Activating Persistent Terminals: workspaceId=${workspaceId} root=${workspaceRoot} clientId=${clientId.slice(0, 8)}… appRoot=${vscode.env.appRoot}`,
+    `Activating Persistent Terminal Sessions: workspaceId=${workspaceId} root=${workspaceRoot} clientId=${clientId.slice(0, 8)}… appRoot=${vscode.env.appRoot}`,
   );
 
   const client = new DaemonClient({
@@ -180,7 +180,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         } catch (err) {
           const message = errorMessage(err);
           log(`Command ${commandId} failed: ${message}`);
-          void vscode.window.showErrorMessage(`Persistent Terminals: ${message}`);
+          void vscode.window.showErrorMessage(`Persistent Terminal Sessions: ${message}`);
         }
       }),
     );
@@ -197,7 +197,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const folder = resolveFolderArg(arg);
     if (!folder) {
       void vscode.window.showWarningMessage(
-        'Persistent Terminals: select a folder in the Explorer first.',
+        'Persistent Terminal Sessions: select a folder in the Explorer first.',
       );
       return;
     }
@@ -294,7 +294,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       (await terminalManager.lookupSession(sessionId))?.cwd ?? treeProvider.findSession(sessionId)?.cwd;
     if (!cwd) {
       void vscode.window.showWarningMessage(
-        'Persistent Terminals: that session no longer exists (it may have exited).',
+        'Persistent Terminal Sessions: that session no longer exists (it may have exited).',
       );
       return;
     }
@@ -311,13 +311,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       (await terminalManager.lookupSession(sessionId))?.cwd ?? treeProvider.findSession(sessionId)?.cwd;
     if (!cwd) {
       void vscode.window.showWarningMessage(
-        'Persistent Terminals: that session no longer exists (it may have exited).',
+        'Persistent Terminal Sessions: that session no longer exists (it may have exited).',
       );
       return;
     }
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
       void vscode.window.showWarningMessage(
-        `Persistent Terminals: working directory no longer exists: ${cwd}`,
+        `Persistent Terminal Sessions: working directory no longer exists: ${cwd}`,
       );
       return;
     }
@@ -366,7 +366,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const logPath = getDaemonLogPath(pathCtx);
     if (!fs.existsSync(logPath)) {
       void vscode.window.showInformationMessage(
-        `Persistent Terminals: no daemon log exists yet at ${logPath}.`,
+        `Persistent Terminal Sessions: no daemon log exists yet at ${logPath}.`,
       );
       return;
     }
@@ -376,7 +376,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   registerCommand('persistentTerminals.stopDaemon', async () => {
     const choice = await vscode.window.showWarningMessage(
-      'Stop the Persistent Terminals background daemon? This kills ALL persistent terminal sessions, including ones opened from other windows.',
+      'Stop the Persistent Terminal Sessions background daemon? This kills ALL persistent terminal sessions, including ones opened from other windows.',
       { modal: true },
       'Stop Daemon',
     );
@@ -448,7 +448,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // detaches sessions daemon-side, so a short bounded budget is safe.
     await raceWithTimeout(terminalManager.shutdown(), SHUTDOWN_TIMEOUT_MS);
     client.dispose();
-    log('Deactivated Persistent Terminals (sessions detached, left running).');
+    log('Deactivated Persistent Terminal Sessions (sessions detached, left running).');
   };
 }
 

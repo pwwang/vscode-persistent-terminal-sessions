@@ -17,7 +17,9 @@ interface MenuContribution {
 
 interface PackageManifest {
   name: string;
+  displayName: string;
   publisher: string;
+  repository?: { url?: string };
   icon?: string;
   activationEvents: string[];
   contributes: {
@@ -47,8 +49,23 @@ describe('extension manifest (package.json)', () => {
     );
     expect(command).toBeDefined();
     expect(command?.title).toBe('Reveal Workdir in Explorer View');
-    expect(command?.category).toBe('Persistent Terminals');
+    expect(command?.category).toBe('Persistent Terminal Sessions');
     expect(command?.icon).toBe('$(folder-active)');
+  });
+
+  it('uses a unique display name for every command category', () => {
+    expect(manifest.displayName).toBe('Persistent Terminal Sessions');
+    const categories = manifest.contributes.commands
+      .map((command) => command.category)
+      .filter((category): category is string => category !== undefined);
+    expect(categories.length).toBeGreaterThan(0);
+    for (const category of categories) {
+      expect(category).toBe('Persistent Terminal Sessions');
+    }
+  });
+
+  it('points repository metadata at the renamed GitHub repository', () => {
+    expect(manifest.repository?.url?.endsWith('vscode-persistent-terminal-sessions.git')).toBe(true);
   });
 
   it('adds the command to the session item context menu for attached and detached sessions', () => {

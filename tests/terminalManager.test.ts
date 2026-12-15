@@ -34,7 +34,7 @@ const envCaptureMock = vi.hoisted(() => ({
 vi.mock('vscode', async () => await import('./helpers/vscodeMock.js'));
 
 vi.mock('../src/extension/envCapture.js', () => ({
-  BOOTSTRAP_TERMINAL_NAME: 'Persistent Terminals Bootstrap',
+  BOOTSTRAP_TERMINAL_NAME: 'Persistent Terminal Sessions Bootstrap',
   captureBootstrapEnv: envCaptureMock.captureBootstrapEnv,
   parseBootstrapPayload: vi.fn(() => null),
 }));
@@ -601,7 +601,7 @@ describe('TerminalManager detachSession', () => {
     expect(client.kill).not.toHaveBeenCalled();
     expect(client.setClientState).not.toHaveBeenCalled();
     expect(vscodeState.informationMessages).toContain(
-      'Persistent Terminals: session is not attached in this window.',
+      'Persistent Terminal Sessions: session is not attached in this window.',
     );
 
     await manager.shutdown();

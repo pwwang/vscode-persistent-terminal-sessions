@@ -1,6 +1,6 @@
 {
   "name": "persistent-terminal-sessions",
-  "displayName": "Persistent Terminals",
+  "displayName": "Persistent Terminal Sessions",
   "description": "Native-feel persistent VS Code terminals that survive tab close, reload, SSH disconnect, and full quit — no tmux required.",
   "version": "0.1.0",
   "publisher": "pwwang",
@@ -8,11 +8,11 @@
   "icon": "media/icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pwwang/vscode-persistent-terminals.git"
+    "url": "https://github.com/pwwang/vscode-persistent-terminal-sessions.git"
   },
-  "homepage": "https://github.com/pwwang/vscode-persistent-terminals#readme",
+  "homepage": "https://github.com/pwwang/vscode-persistent-terminal-sessions#readme",
   "bugs": {
-    "url": "https://github.com/pwwang/vscode-persistent-terminals/issues"
+    "url": "https://github.com/pwwang/vscode-persistent-terminal-sessions/issues"
   },
   "keywords": [
     "terminal",
@@ -45,7 +45,7 @@
       "activitybar": [
         {
           "id": "persistentTerminals",
-          "title": "Persistent Terminals",
+          "title": "Persistent Terminal Sessions",
           "icon": "media/icon.svg"
         }
       ]
@@ -55,7 +55,7 @@
         {
           "id": "pwwang.persistent-terminal-sessions.sessionsView",
           "name": "Sessions",
-          "contextualTitle": "Persistent Terminals",
+          "contextualTitle": "Persistent Terminal Sessions",
           "icon": "media/icon.svg"
         }
       ]
@@ -79,7 +79,7 @@
       {
         "command": "persistentTerminals.newSession",
         "title": "New Persistent Terminal",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(add)"
       },
       {
@@ -90,70 +90,70 @@
       {
         "command": "persistentTerminals.attachSession",
         "title": "Attach / Focus Session",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(plug)"
       },
       {
         "command": "persistentTerminals.detachSession",
         "title": "Detach Terminal (Keep Running)",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(debug-disconnect)"
       },
       {
         "command": "persistentTerminals.newSessionHere",
         "title": "New Persistent Terminal Here",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(new-folder)"
       },
       {
         "command": "persistentTerminals.renameSession",
         "title": "Rename Session",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(edit)"
       },
       {
         "command": "persistentTerminals.killSession",
         "title": "Kill Session",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(trash)"
       },
       {
         "command": "persistentTerminals.killAllDetached",
         "title": "Kill All Detached Sessions",
-        "category": "Persistent Terminals"
+        "category": "Persistent Terminal Sessions"
       },
       {
         "command": "persistentTerminals.copyCwd",
         "title": "Copy Working Directory",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(copy)"
       },
       {
         "command": "persistentTerminals.revealCwd",
         "title": "Reveal Workdir in Explorer View",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(folder-active)"
       },
       {
         "command": "persistentTerminals.refresh",
         "title": "Refresh Sessions",
-        "category": "Persistent Terminals",
+        "category": "Persistent Terminal Sessions",
         "icon": "$(refresh)"
       },
       {
         "command": "persistentTerminals.reattachAll",
         "title": "Reattach Workspace Sessions",
-        "category": "Persistent Terminals"
+        "category": "Persistent Terminal Sessions"
       },
       {
         "command": "persistentTerminals.showDaemonLog",
         "title": "Show Daemon Log",
-        "category": "Persistent Terminals"
+        "category": "Persistent Terminal Sessions"
       },
       {
         "command": "persistentTerminals.stopDaemon",
         "title": "Stop Background Daemon (Kills All Sessions)",
-        "category": "Persistent Terminals"
+        "category": "Persistent Terminal Sessions"
       }
     ],
     "menus": {
@@ -299,7 +299,7 @@
       ]
     },
     "configuration": {
-      "title": "Persistent Terminals",
+      "title": "Persistent Terminal Sessions",
       "properties": {
         "persistentTerminals.autoReattachOnStartup": {
           "type": "boolean",

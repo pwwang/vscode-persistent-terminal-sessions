@@ -23,7 +23,7 @@ export interface CaptureBootstrapEnvOptions {
   createTerminal?: (options: vscode.TerminalOptions) => vscode.Terminal;
 }
 
-export const BOOTSTRAP_TERMINAL_NAME = 'Persistent Terminals Bootstrap';
+export const BOOTSTRAP_TERMINAL_NAME = 'Persistent Terminal Sessions Bootstrap';
 
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
