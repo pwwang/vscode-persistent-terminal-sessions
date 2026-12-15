@@ -95,6 +95,12 @@ interface ServerInternals {
   sessions: Map<string, unknown>;
 }
 
+interface SessionInternals {
+  xterm: {
+    write(data: string, callback?: () => void): void;
+  };
+}
+
 interface FakeConn {
   id: string;
   socket: net.Socket;
@@ -138,12 +144,39 @@ describe('DaemonServer request validation and shutdown safety', () => {
       logger: () => undefined,
     });
 
+    let releaseFirstFlush: () => void = () => undefined;
     try {
       const created = await client.create(validCreateParams());
-      const results = await Promise.allSettled([
-        client.attach(created.id, 'same-client', 80, 24, true),
-        client.attach(created.id, 'same-client', 80, 24, true),
-      ]);
+
+      // Hold the first attach's xterm write-flush callback so it is provably still
+      // pending when the second attach request arrives, instead of racing the flush.
+      const internals = server as unknown as ServerInternals;
+      const session = internals.sessions.get(created.id) as SessionInternals | undefined;
+      expect(session).toBeDefined();
+      const sessionInternals = session as SessionInternals;
+      const originalWrite = sessionInternals.xterm.write.bind(sessionInternals.xterm);
+      let heldFlush: (() => void) | undefined;
+      let released = false;
+      releaseFirstFlush = (): void => {
+        released = true;
+        const flush = heldFlush;
+        heldFlush = undefined;
+        flush?.();
+      };
+      vi.spyOn(sessionInternals.xterm, 'write').mockImplementation(
+        (data: string, callback?: () => void): void => {
+          if (!released && callback !== undefined && heldFlush === undefined) {
+            heldFlush = callback;
+            return;
+          }
+          originalWrite(data, callback);
+        },
+      );
+
+      const first = client.attach(created.id, 'same-client', 80, 24, true);
+      await vi.waitFor(() => expect(heldFlush).toBeDefined());
+      const second = client.attach(created.id, 'same-client', 80, 24, true);
+      const results = await Promise.allSettled([first, second]);
       const rejected = results.filter((result) => result.status === 'rejected');
       const fulfilled = results.filter((result) => result.status === 'fulfilled');
       expect(rejected).toHaveLength(1);
@@ -157,6 +190,7 @@ describe('DaemonServer request validation and shutdown safety', () => {
       );
       expect(logs.some((line) => line.includes('unhandled request error'))).toBe(false);
     } finally {
+      releaseFirstFlush();
       client.dispose();
       await server.shutdown({ killSessions: true });
     }
