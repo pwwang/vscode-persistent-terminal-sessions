@@ -22,7 +22,7 @@ interface PackageManifest {
     viewsContainers: {
       activitybar: Array<{ id: string; title?: string; icon: string }>;
     };
-    views: Record<string, Array<{ id: string; name?: string; contextualTitle?: string }>>;
+    views: Record<string, Array<{ id: string; name?: string; contextualTitle?: string; icon?: string }>>;
     viewsWelcome: Array<{ view: string; contents?: string }>;
     commands: CommandContribution[];
     menus: {
@@ -122,6 +122,15 @@ describe('extension manifest (package.json)', () => {
     );
     expect(container?.icon).toBe('media/icon.svg');
     expect(fs.existsSync(mediaPath('icon.svg'))).toBe(true);
+  });
+
+  it('declares a view icon pointing at an existing file on disk', () => {
+    const view = manifest.contributes.views['persistentTerminals']?.[0];
+    expect(view).toBeDefined();
+    expect(typeof view?.icon).toBe('string');
+    expect(view?.icon?.trim().length).toBeGreaterThan(0);
+    const iconFile = fileURLToPath(new URL(`../${view?.icon}`, import.meta.url));
+    expect(fs.existsSync(iconFile)).toBe(true);
   });
 
   it('declares only the onStartupFinished activation event (view and terminal profile events are implicit)', () => {

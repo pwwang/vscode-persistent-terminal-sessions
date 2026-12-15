@@ -34,7 +34,8 @@
         {
           "id": "pwwang.persistent-terminals.sessionsView",
           "name": "Sessions",
-          "contextualTitle": "Persistent Terminals"
+          "contextualTitle": "Persistent Terminals",
+          "icon": "media/icon.svg"
         }
       ]
     },
