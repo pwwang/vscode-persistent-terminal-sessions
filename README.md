@@ -214,6 +214,29 @@ The packaged `.vsix` is intentionally slim: bundled extension/daemon/stub JS, th
 README/LICENSE, and only `node-pty`'s runtime `lib/` + N-API `prebuilds/` (no `.pdb`, `.map`,
 source, or build artifacts).
 
+## Releasing
+
+```bash
+# 1. Update CHANGELOG.md and bump "version" in package.json
+# 2. Commit the release prep
+git commit -am "chore(release): v0.1.1"
+# 3. Tag and push; the tag triggers .github/workflows/publish.yml
+git tag v0.1.1
+git push origin main --tags
+```
+
+Pushing a `v*` tag runs `.github/workflows/publish.yml` (typecheck → test → build:prod →
+`npx vsce publish --oidc`), which publishes through **Marketplace Trusted Publishing**: no PAT
+is stored anywhere. The publisher `pwwang` needs a Trusted Publishing policy with repository
+owner `pwwang`, repository `vscode-persistent-terminals`, workflow `publish.yml`, and an empty
+environment. To publish by hand instead, run `vsce package` on Linux/WSL, then upload the
+`.vsix` at <https://marketplace.visualstudio.com/manage>.
+
+> **Build on Linux/WSL, not Windows.** Packaging on Windows drops the POSIX `+x` bit on
+> `node_modules/node-pty/prebuilds/darwin-*/spawn-helper`, so the macOS prebuilds in the
+> `.vsix` would not be executable on macOS. That is why the publish workflow runs on
+> `ubuntu-latest`.
+
 ## Troubleshooting
 
 - **Show Daemon Log** (`persistentTerminals.showDaemonLog`) opens the daemon log (`daemon.log`

@@ -6,6 +6,27 @@
   "publisher": "pwwang",
   "license": "MIT",
   "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pwwang/vscode-persistent-terminals.git"
+  },
+  "homepage": "https://github.com/pwwang/vscode-persistent-terminals#readme",
+  "bugs": {
+    "url": "https://github.com/pwwang/vscode-persistent-terminals/issues"
+  },
+  "keywords": [
+    "terminal",
+    "persistent terminal",
+    "tmux alternative",
+    "sessions",
+    "pty",
+    "remote ssh",
+    "wsl"
+  ],
+  "galleryBanner": {
+    "color": "#141d35",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -356,6 +377,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run build:prod",
     "build": "node esbuild.mjs",
     "build:prod": "node esbuild.mjs --production",
     "watch": "node esbuild.mjs --watch",
@@ -371,7 +393,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.95.0",
-    "@vscode/vsce": "^3.2.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"

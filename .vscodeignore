@@ -1,5 +1,6 @@
 .git/**
 .gitignore
+.github/**
 .vscode/**
 .vscode-test/**
 src/**
@@ -14,8 +15,8 @@ esbuild.mjs
 
 # Ignore all of node_modules, then re-include only node-pty's runtime essentials.
 #
-# NOTE: @vscode/vsce 3.x splits .vscodeignore into two independent pattern lists
-# (ignores vs. `!` negations) and includes a file when `!ignore.some(...) || negate.some(...)`.
+# NOTE: @vscode/vsce 3.x and 4.x split .vscodeignore into two independent pattern lists
+# (ignores vs. `!` negations) and include a file when `!ignore.some(...) || negate.some(...)`.
 # Ordering therefore does NOT let a later ignore line beat an earlier `!` negation: every
 # negation must match ONLY the files that should ship. The extglob negations below include
 # node-pty's runtime lib JS and N-API prebuilds while excluding `*.map`, `*.test.js` and
