@@ -11,6 +11,7 @@ import { attachmentStateLabel, nextFolderSessionName } from './sessionTreeModel.
 import { TerminalManager, SHUTDOWN_TIMEOUT_MS } from './terminalManager.js';
 import { sweepStaleTempArtifacts } from './tempSweep.js';
 import { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
+import { findContainingFolder } from './workspacePaths.js';
 
 export { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
 
@@ -299,6 +300,47 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     await vscode.env.clipboard.writeText(cwd);
     vscode.window.setStatusBarMessage(`Copied working directory: ${cwd}`, 2500);
+  });
+
+  registerCommand('persistentTerminals.revealCwd', async (arg) => {
+    const sessionId = resolveSessionArg(arg);
+    if (!sessionId) {
+      return;
+    }
+    const cwd =
+      (await terminalManager.lookupSession(sessionId))?.cwd ?? treeProvider.findSession(sessionId)?.cwd;
+    if (!cwd) {
+      void vscode.window.showWarningMessage(
+        'Persistent Terminals: that session no longer exists (it may have exited).',
+      );
+      return;
+    }
+    if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+      void vscode.window.showWarningMessage(
+        `Persistent Terminals: working directory no longer exists: ${cwd}`,
+      );
+      return;
+    }
+    const uri = vscode.Uri.file(cwd);
+    const workspaceFolderPaths = (vscode.workspace.workspaceFolders ?? []).map(
+      (folder) => folder.uri.fsPath,
+    );
+    const insideWorkspace =
+      vscode.workspace.getWorkspaceFolder(uri) !== undefined ||
+      findContainingFolder(cwd, workspaceFolderPaths) !== undefined;
+    if (insideWorkspace) {
+      await vscode.commands.executeCommand('revealInExplorer', uri);
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `Working directory is outside the current Explorer workspace: ${cwd}`,
+      { modal: true },
+      'Open Folder',
+    );
+    if (choice !== 'Open Folder') {
+      return;
+    }
+    await vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true });
   });
 
   registerCommand('persistentTerminals.refresh', async () => {

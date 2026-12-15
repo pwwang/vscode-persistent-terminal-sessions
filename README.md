@@ -71,7 +71,8 @@ and **Other Sessions**:
   **detached**, shown with distinct icons and descriptions (live CWD basename + current
   foreground process).
 - Inline and context actions: **Attach / Focus**, **Detach (Keep Running)**, **Rename**,
-  **Kill**, **New Persistent Terminal Here**, **Copy Working Directory**.
+  **Kill**, **New Persistent Terminal Here**, **Copy Working Directory**,
+  **Reveal Workdir in Explorer View**.
 - Title bar actions: **New Persistent Terminal**, **Refresh**, **Reattach Workspace
   Sessions**, **Kill All Detached Sessions**, **Show Daemon Log**, **Stop Background Daemon**.
 - The view refreshes live from daemon push events (session created/updated/removed,
@@ -107,6 +108,7 @@ other.
 | Kill Session | `persistentTerminals.killSession` | Sessions item context / inline |
 | Kill All Detached Sessions | `persistentTerminals.killAllDetached` | Command Palette, Sessions view title |
 | Copy Working Directory | `persistentTerminals.copyCwd` | Sessions item context |
+| Reveal Workdir in Explorer View | `persistentTerminals.revealCwd` | Sessions item context |
 | Refresh Sessions | `persistentTerminals.refresh` | Command Palette, Sessions view title |
 | Reattach Workspace Sessions | `persistentTerminals.reattachAll` | Command Palette, Sessions view title |
 | Show Daemon Log | `persistentTerminals.showDaemonLog` | Command Palette, Sessions view title |

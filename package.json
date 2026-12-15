@@ -108,6 +108,12 @@
         "icon": "$(copy)"
       },
       {
+        "command": "persistentTerminals.revealCwd",
+        "title": "Reveal Workdir in Explorer View",
+        "category": "Persistent Terminals",
+        "icon": "$(folder-opened)"
+      },
+      {
         "command": "persistentTerminals.refresh",
         "title": "Refresh Sessions",
         "category": "Persistent Terminals",
@@ -216,6 +222,11 @@
           "group": "2_edit@3"
         },
         {
+          "command": "persistentTerminals.revealCwd",
+          "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
+          "group": "2_edit@4"
+        },
+        {
           "command": "persistentTerminals.killSession",
           "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
           "group": "3_danger@1"
@@ -244,6 +255,10 @@
         },
         {
           "command": "persistentTerminals.copyCwd",
+          "when": "false"
+        },
+        {
+          "command": "persistentTerminals.revealCwd",
           "when": "false"
         },
         {
