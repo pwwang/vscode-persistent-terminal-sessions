@@ -13,6 +13,10 @@
       <stop offset="0" stop-color="#14b8a6" stop-opacity="0.34"/>
       <stop offset="1" stop-color="#14b8a6" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a1a2c" stop-opacity="0.58"/>
+      <stop offset="1" stop-color="#050e19" stop-opacity="0.42"/>
+    </linearGradient>
     <linearGradient id="loop" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#5eead4"/>
       <stop offset="1" stop-color="#67e8f9"/>
@@ -25,12 +29,14 @@
   <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#glowTeal)"/>
   <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
 
-  <!-- Terminal window -->
-  <rect x="20" y="19" width="88" height="58" rx="13" fill="#07131f" fill-opacity="0.38" stroke="#f1f5f9" stroke-width="6.5"/>
-  <!-- Prompt chevron and cursor -->
-  <path d="M42 36.75L56 47.75L42 58.75" fill="none" stroke="#5eead4" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M68 58.75H86" fill="none" stroke="#5eead4" stroke-width="7.5" stroke-linecap="round"/>
+  <!-- Foreground mirrors media/icon.svg: terminal frame with chevron + infinity inside, anchor line below -->
 
-  <!-- Persistence: infinity loop beneath the window -->
-  <path d="M64 97.5C58.5 87 37 85.5 37 97.5C37 109.5 58.5 108 64 97.5C69.5 87 91 85.5 91 97.5C91 109.5 69.5 108 64 97.5" fill="none" stroke="url(#loop)" stroke-width="7.2" stroke-linecap="round"/>
+  <!-- Terminal window frame with dark glass fill -->
+  <rect x="18" y="23" width="92" height="67" rx="15.5" fill="url(#glass)" stroke="#f1f5f9" stroke-width="6.2"/>
+  <!-- Prompt chevron on the left -->
+  <path d="M32 44.5L47 56.5L32 68.5" fill="none" stroke="#5eead4" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Persistence infinity loop on the right (symmetric cubic figure-eight) -->
+  <path d="M77.5 56.5C67 41.4 58.5 41.4 58.5 56.5C58.5 71.6 67 71.6 77.5 56.5C88 41.4 96.5 41.4 96.5 56.5C96.5 71.6 88 71.6 77.5 56.5" fill="none" stroke="url(#loop)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Anchor base line indicating persistent background daemon -->
+  <path d="M44 104H84" fill="none" stroke="#f1f5f9" stroke-width="6.2" stroke-linecap="round"/>
 </svg>
