@@ -16,7 +16,11 @@ interface MenuContribution {
 }
 
 interface PackageManifest {
+  icon?: string;
   contributes: {
+    viewsContainers: {
+      activitybar: Array<{ id: string; title?: string; icon: string }>;
+    };
     commands: CommandContribution[];
     menus: {
       'view/item/context': MenuContribution[];
@@ -27,6 +31,7 @@ interface PackageManifest {
 
 const manifestPath = fileURLToPath(new URL('../package.json', import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PackageManifest;
+const mediaPath = (file: string) => fileURLToPath(new URL(`../media/${file}`, import.meta.url));
 
 describe('extension manifest (package.json)', () => {
   it('contributes the Reveal Workdir in Explorer View command', () => {
@@ -36,26 +41,53 @@ describe('extension manifest (package.json)', () => {
     expect(command).toBeDefined();
     expect(command?.title).toBe('Reveal Workdir in Explorer View');
     expect(command?.category).toBe('Persistent Terminals');
-    expect(command?.icon).toBe('$(folder-opened)');
+    expect(command?.icon).toBe('$(folder-active)');
   });
 
   it('adds the command to the session item context menu for attached and detached sessions', () => {
     const entries = manifest.contributes.menus['view/item/context'].filter(
-      (entry) => entry.command === 'persistentTerminals.revealCwd',
+      (entry) => entry.command === 'persistentTerminals.revealCwd' && entry.group === '2_edit@4',
     );
     expect(entries).toHaveLength(1);
     const entry = entries[0];
-    expect(entry?.group).toBe('2_edit@4');
     expect(entry?.when).toContain('view == persistentTerminals.sessionsView');
     expect(entry?.when).toContain('viewItem == sessionAttached');
     expect(entry?.when).toContain('viewItem == sessionDetached');
   });
 
+  it('adds inline Reveal Workdir actions for attached and detached sessions at inline@2', () => {
+    const inline = manifest.contributes.menus['view/item/context'].filter(
+      (entry) => entry.command === 'persistentTerminals.revealCwd' && entry.group?.startsWith('inline'),
+    );
+    expect(inline).toHaveLength(2);
+    for (const entry of inline) {
+      expect(entry.group).toBe('inline@2');
+      expect(entry.when).toContain('view == persistentTerminals.sessionsView');
+    }
+    const whens = inline.map((entry) => entry.when ?? '');
+    expect(whens.some((when) => when.includes('viewItem == sessionAttached'))).toBe(true);
+    expect(whens.some((when) => when.includes('viewItem == sessionDetached'))).toBe(true);
+  });
+
+  it('orders inline session actions as attach/detach, reveal, rename, kill', () => {
+    const inline = manifest.contributes.menus['view/item/context'].filter(
+      (entry) => entry.group?.startsWith('inline'),
+    );
+    const groupFor = (command: string) => inline.filter((entry) => entry.command === command).map((entry) => entry.group);
+    expect(groupFor('persistentTerminals.detachSession')).toEqual(['inline@1']);
+    expect(groupFor('persistentTerminals.attachSession')).toEqual(['inline@1']);
+    expect(groupFor('persistentTerminals.revealCwd')).toEqual(['inline@2', 'inline@2']);
+    expect(groupFor('persistentTerminals.renameSession')).toEqual(['inline@3']);
+    expect(groupFor('persistentTerminals.killSession')).toEqual(['inline@4']);
+  });
+
   it('places the context-menu entry directly after Copy Working Directory', () => {
     const entries = manifest.contributes.menus['view/item/context'];
-    const copyIndex = entries.findIndex((entry) => entry.command === 'persistentTerminals.copyCwd');
+    const copyIndex = entries.findIndex(
+      (entry) => entry.command === 'persistentTerminals.copyCwd' && entry.group === '2_edit@3',
+    );
     const revealIndex = entries.findIndex(
-      (entry) => entry.command === 'persistentTerminals.revealCwd',
+      (entry) => entry.command === 'persistentTerminals.revealCwd' && entry.group === '2_edit@4',
     );
     expect(copyIndex).toBeGreaterThanOrEqual(0);
     expect(revealIndex).toBe(copyIndex + 1);
@@ -67,5 +99,23 @@ describe('extension manifest (package.json)', () => {
     );
     expect(entries).toHaveLength(1);
     expect(entries[0]?.when).toBe('false');
+  });
+
+  it('declares a 128x128 PNG extension icon with matching vector source', () => {
+    expect(manifest.icon).toBe('media/icon.png');
+    const png = fs.readFileSync(mediaPath('icon.png'));
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(png.readUInt32BE(16)).toBe(128);
+    expect(png.readUInt32BE(20)).toBe(128);
+    const svg = fs.readFileSync(mediaPath('extension-icon.svg'), 'utf8');
+    expect(svg).toContain('viewBox="0 0 128 128"');
+  });
+
+  it('keeps the Activity Bar icon untouched and referenced by the view container', () => {
+    const container = manifest.contributes.viewsContainers.activitybar.find(
+      (entry) => entry.id === 'persistentTerminals',
+    );
+    expect(container?.icon).toBe('media/icon.svg');
+    expect(fs.existsSync(mediaPath('icon.svg'))).toBe(true);
   });
 });

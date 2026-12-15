@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "pwwang",
   "license": "MIT",
+  "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -111,7 +112,7 @@
         "command": "persistentTerminals.revealCwd",
         "title": "Reveal Workdir in Explorer View",
         "category": "Persistent Terminals",
-        "icon": "$(folder-opened)"
+        "icon": "$(folder-active)"
       },
       {
         "command": "persistentTerminals.refresh",
@@ -187,14 +188,24 @@
           "group": "inline@1"
         },
         {
+          "command": "persistentTerminals.revealCwd",
+          "when": "view == persistentTerminals.sessionsView && viewItem == sessionAttached",
+          "group": "inline@2"
+        },
+        {
+          "command": "persistentTerminals.revealCwd",
+          "when": "view == persistentTerminals.sessionsView && viewItem == sessionDetached",
+          "group": "inline@2"
+        },
+        {
           "command": "persistentTerminals.renameSession",
           "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
-          "group": "inline@2"
+          "group": "inline@3"
         },
         {
           "command": "persistentTerminals.killSession",
           "when": "view == persistentTerminals.sessionsView && (viewItem == sessionAttached || viewItem == sessionDetached)",
-          "group": "inline@3"
+          "group": "inline@4"
         },
         {
           "command": "persistentTerminals.attachSession",
