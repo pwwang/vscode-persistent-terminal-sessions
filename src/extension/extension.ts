@@ -330,6 +330,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       findContainingFolder(cwd, workspaceFolderPaths) !== undefined;
     if (insideWorkspace) {
       await vscode.commands.executeCommand('revealInExplorer', uri);
+      // revealInExplorer selects the folder in the Explorer tree but leaves it collapsed;
+      // the built-in list.expand command (Right Arrow on the focused tree) expands the
+      // just-revealed folder. Best-effort: an unknown command or unfocused list must
+      // never fail the reveal itself.
+      try {
+        await vscode.commands.executeCommand('list.expand');
+      } catch (err) {
+        log(`list.expand after revealInExplorer failed: ${errorMessage(err)}`);
+      }
       return;
     }
     const choice = await vscode.window.showWarningMessage(

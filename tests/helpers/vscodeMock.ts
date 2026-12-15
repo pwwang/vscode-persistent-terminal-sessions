@@ -3,6 +3,8 @@
  * extension host. Loaded through `vi.mock('vscode', ...)`.
  */
 
+import path from 'node:path';
+
 export interface DisposableLike {
   dispose(): void;
 }
@@ -54,7 +56,32 @@ export class MockTerminalProfile {
   }
 }
 
-export { MockDisposable as Disposable, MockEventEmitter as EventEmitter, MockThemeIcon as ThemeIcon, MockTerminalProfile as TerminalProfile };
+export class MockUri {
+  public readonly scheme = 'file';
+  public readonly fsPath: string;
+  public readonly path: string;
+
+  constructor(fsPath: string) {
+    this.fsPath = fsPath;
+    this.path = fsPath.replace(/\\/g, '/');
+  }
+
+  public static file(fsPath: string): MockUri {
+    return new MockUri(fsPath);
+  }
+
+  public toString(): string {
+    return `file://${this.path}`;
+  }
+}
+
+export {
+  MockDisposable as Disposable,
+  MockEventEmitter as EventEmitter,
+  MockThemeIcon as ThemeIcon,
+  MockTerminalProfile as TerminalProfile,
+  MockUri as Uri,
+};
 
 export interface TerminalDimensionsLike {
   columns: number;
@@ -128,6 +155,11 @@ export interface ShowCall {
   preserveFocus: boolean | undefined;
 }
 
+export interface ExecuteCommandCall {
+  command: string;
+  args: unknown[];
+}
+
 export interface VscodeMockState {
   terminals: MockTerminal[];
   createTerminalCalls: CreateTerminalCall[];
@@ -142,6 +174,10 @@ export interface VscodeMockState {
   warningMessages: string[];
   errorMessages: string[];
   warningResponse: string | undefined;
+  executeCommandCalls: ExecuteCommandCall[];
+  registeredCommands: Map<string, (...args: unknown[]) => unknown>;
+  failingCommands: Set<string>;
+  outputLines: string[];
 }
 
 export const DEFAULT_SETTINGS: Readonly<Record<string, unknown>> = {
@@ -170,6 +206,10 @@ export const state: VscodeMockState = {
   warningMessages: [],
   errorMessages: [],
   warningResponse: undefined,
+  executeCommandCalls: [],
+  registeredCommands: new Map(),
+  failingCommands: new Set(),
+  outputLines: [],
 };
 
 export interface ResetOptions {
@@ -192,6 +232,11 @@ export function resetVscodeMock(options: ResetOptions = {}): void {
   state.warningMessages = [];
   state.errorMessages = [];
   state.warningResponse = undefined;
+  state.executeCommandCalls = [];
+  state.registeredCommands.clear();
+  state.failingCommands.clear();
+  state.outputLines = [];
+  workspace.workspaceFolders = [];
 }
 
 export function fireDidCloseTerminal(terminal: MockTerminal): void {
@@ -272,7 +317,9 @@ export const window = {
     name: string,
   ): { name: string; appendLine: (line: string) => void; dispose: () => void; show: () => void } => ({
     name,
-    appendLine: (): void => undefined,
+    appendLine: (line: string): void => {
+      state.outputLines.push(line);
+    },
     dispose: (): void => undefined,
     show: (): void => undefined,
   }),
@@ -280,6 +327,36 @@ export const window = {
   registerTerminalProfileProvider: (_id: string, _provider: unknown): DisposableLike => ({
     dispose: (): void => undefined,
   }),
+
+  createTreeView: (
+    _viewId: string,
+    _options: unknown,
+  ): DisposableLike & { reveal: (item: unknown) => Promise<void> } => ({
+    dispose: (): void => undefined,
+    reveal: async (_item: unknown): Promise<void> => undefined,
+  }),
+};
+
+export const commands = {
+  registerCommand: (
+    command: string,
+    callback: (...args: unknown[]) => unknown,
+  ): DisposableLike => {
+    state.registeredCommands.set(command, callback);
+    return {
+      dispose: (): void => {
+        state.registeredCommands.delete(command);
+      },
+    };
+  },
+
+  executeCommand: async (command: string, ...args: unknown[]): Promise<unknown> => {
+    state.executeCommandCalls.push({ command, args });
+    if (state.failingCommands.has(command)) {
+      throw new Error(`command '${command}' failed`);
+    }
+    return undefined;
+  },
 };
 
 export const workspace = {
@@ -294,6 +371,15 @@ export const workspace = {
     },
   }),
   workspaceFolders: [] as Array<{ uri: { fsPath: string } }>,
+  getWorkspaceFolder: (uri: { fsPath: string }): { uri: { fsPath: string } } | undefined => {
+    for (const folder of workspace.workspaceFolders) {
+      const relative = path.relative(folder.uri.fsPath, uri.fsPath);
+      if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+        return folder;
+      }
+    }
+    return undefined;
+  },
 };
 
 export const env = {
