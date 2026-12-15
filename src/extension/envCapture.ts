@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
+import {
+  parseBootstrapPayload,
+  type BootstrapPayload,
+} from '../common/bootstrapPayload.js';
+import { sweepStaleBootstrapFiles } from './tempSweep.js';
 
-/** Environment + argv reported by the hidden bootstrap stub. */
-export interface BootstrapPayload {
-  env: Record<string, string>;
-  argv: string[];
-}
+export { parseBootstrapPayload };
+export type { BootstrapPayload };
 
 export interface CaptureBootstrapEnvOptions {
   /** Extension install directory (`context.extensionPath`); contains `dist/bootstrapStub.js`. */
@@ -32,33 +34,15 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-/** Parses the JSON written by `bootstrapStub.ts`; returns null for partial/corrupt content. */
-export function parseBootstrapPayload(text: string): BootstrapPayload | null {
-  let parsed: unknown;
+async function tightenDirPermissions(dir: string): Promise<void> {
+  if (process.platform === 'win32') {
+    return;
+  }
   try {
-    parsed = JSON.parse(text);
+    await fs.promises.chmod(dir, 0o700);
   } catch {
-    return null;
+    // Best-effort permission tightening.
   }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return null;
-  }
-  const record = parsed as Record<string, unknown>;
-  const rawEnv = record.env;
-  if (typeof rawEnv !== 'object' || rawEnv === null) {
-    return null;
-  }
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(rawEnv as Record<string, unknown>)) {
-    if (typeof value === 'string') {
-      env[key] = value;
-    }
-  }
-  const rawArgv = record.argv;
-  const argv = Array.isArray(rawArgv)
-    ? rawArgv.filter((entry): entry is string => typeof entry === 'string')
-    : [];
-  return { env, argv };
 }
 
 async function resolveScratchDir(
@@ -67,12 +51,14 @@ async function resolveScratchDir(
 ): Promise<string> {
   const explicit = override?.trim();
   if (explicit) {
-    await fs.promises.mkdir(explicit, { recursive: true }).catch(() => undefined);
+    await fs.promises.mkdir(explicit, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    await tightenDirPermissions(explicit);
     return explicit;
   }
   try {
     const dir = path.join(context.globalStorageUri.fsPath, 'tmp');
-    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    await tightenDirPermissions(dir);
     return dir;
   } catch {
     return os.tmpdir();
@@ -96,6 +82,8 @@ export async function captureBootstrapEnv(
   }
 
   const scratchDir = await resolveScratchDir(context, opts.tmpDir);
+  // Best-effort cleanup of payloads abandoned by crashed/closed windows.
+  await sweepStaleBootstrapFiles(scratchDir).catch(() => 0);
   const outFilePath = path.join(
     scratchDir,
     `pterm-bootstrap-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`,

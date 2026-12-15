@@ -34,6 +34,9 @@ export function connectEndpoint(
       }
       settled = true;
       cleanup();
+      // Keep a no-op error listener attached so a late socket error after the connect
+      // promise resolves can never become an uncaught 'error' event on a listener-less socket.
+      socket.on('error', () => {});
       resolve(socket);
     };
 
@@ -105,6 +108,11 @@ export async function cleanupStaleUnixSocket(
   }
 
   if (!stat.isSocket()) {
+    return false;
+  }
+
+  // Only unlink sockets owned by this user; never touch another user's runtime socket.
+  if (typeof process.getuid !== 'function' || stat.uid !== process.getuid()) {
     return false;
   }
 

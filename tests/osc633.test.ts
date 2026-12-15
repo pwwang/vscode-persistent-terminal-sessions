@@ -149,6 +149,66 @@ describe('osc633', () => {
       cloned.properties.PromptType = 'bash';
       expect(state.properties.PromptType).toBe('pwsh');
     });
+
+    it('accepts 633;E when the nonce matches the expected shell integration nonce', () => {
+      const state = createInitialOsc633State();
+      const res = applyOsc633Sequence(state, 'E;echo hi;nonce-abc', 'nonce-abc');
+      expect(res).toEqual({ changed: true });
+      expect(state.commandLine).toBe('echo hi');
+      expect(state.shellIntegrationActive).toBe(true);
+    });
+
+    it('ignores 633;E with a spoofed or missing nonce when one is expected', () => {
+      const state = createInitialOsc633State();
+      expect(
+        applyOsc633Sequence(state, 'E;rm -rf /;deadbeef', 'nonce-abc'),
+      ).toEqual({ changed: false });
+      expect(state.commandLine).toBeUndefined();
+      expect(state.inCommand).toBe(false);
+      expect(state.shellIntegrationActive).toBe(false);
+
+      // A spoofed sequence must not overwrite a previously trusted command line or
+      // alter inCommand state.
+      applyOsc633Sequence(state, 'E;echo hi;nonce-abc', 'nonce-abc');
+      applyOsc633Sequence(state, 'C', 'nonce-abc');
+      expect(state.inCommand).toBe(true);
+      expect(
+        applyOsc633Sequence(state, 'E;rm -rf /;deadbeef', 'nonce-abc'),
+      ).toEqual({ changed: false });
+      expect(state.commandLine).toBe('echo hi');
+      expect(state.inCommand).toBe(true);
+    });
+
+    it('accepts 633;E with any command line when no expected nonce is configured', () => {
+      const state = createInitialOsc633State();
+      expect(applyOsc633Sequence(state, 'E;echo hi')).toEqual({ changed: true });
+      expect(state.commandLine).toBe('echo hi');
+    });
+
+    it('ignores 633;E that omits the nonce when one is configured', () => {
+      const state = createInitialOsc633State();
+      expect(applyOsc633Sequence(state, 'E;echo hi;', 'nonce-abc')).toEqual({
+        changed: false,
+      });
+      expect(applyOsc633Sequence(state, 'E;echo hi', 'nonce-abc')).toEqual({
+        changed: false,
+      });
+      expect(state.commandLine).toBeUndefined();
+      expect(state.shellIntegrationActive).toBe(false);
+    });
+
+    it('ignores 633;EnvJson when its nonce does not match', () => {
+      const state = createInitialOsc633State();
+      expect(
+        applyOsc633Sequence(state, 'EnvJson;{"A":"B"};wrong', 'nonce-abc'),
+      ).toEqual({ changed: false });
+      expect(state.shellIntegrationActive).toBe(false);
+
+      expect(
+        applyOsc633Sequence(state, 'EnvJson;{"A":"B"};nonce-abc', 'nonce-abc'),
+      ).toEqual({ changed: true });
+      expect(state.shellIntegrationActive).toBe(true);
+    });
   });
 
   describe('buildOscReplayPrefix', () => {

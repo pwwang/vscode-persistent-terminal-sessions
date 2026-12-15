@@ -138,6 +138,27 @@ describe('ipc', () => {
 
       expect(await probeEndpoint(endpoint, 500)).toBe(false);
     });
+
+    it('keeps a no-op error listener attached after connectEndpoint resolves', async () => {
+      const { endpoint, cleanupDir } = makeTestEndpoint('listener');
+      if (cleanupDir) {
+        dirsToRemove.push(cleanupDir);
+      }
+      const server = net.createServer();
+      serversToClose.push(server);
+      await listenServer(server, endpoint);
+
+      const socket = await connectEndpoint(endpoint, 1000);
+      try {
+        expect(socket.listenerCount('error')).toBeGreaterThan(0);
+        // Emitting a late error must be handled by the no-op listener, not thrown.
+        expect(() => socket.emit('error', new Error('late socket error'))).not.toThrow();
+      } finally {
+        socket.destroy();
+        await closeServer(server);
+        serversToClose.pop();
+      }
+    });
   });
 
   describe('cleanupStaleUnixSocket', () => {
@@ -186,6 +207,40 @@ describe('ipc', () => {
         expect(fs.existsSync(stalePath)).toBe(true);
         expect(await cleanupStaleUnixSocket(stalePath)).toBe(true);
         expect(fs.existsSync(stalePath)).toBe(false);
+      },
+    );
+
+    it.runIf(process.platform !== 'win32')(
+      'refuses to unlink a stale socket owned by another uid',
+      async () => {
+        const { endpoint, cleanupDir } = makeTestEndpoint('foreign-uid');
+        if (cleanupDir) {
+          dirsToRemove.push(cleanupDir);
+        }
+        const server = net.createServer();
+        await listenServer(server, endpoint);
+        const stalePath = `${endpoint}.stale`;
+        fs.linkSync(endpoint, stalePath);
+        await closeServer(server);
+
+        const currentUid = process.getuid!();
+        const originalGetuid = process.getuid;
+        Object.defineProperty(process, 'getuid', {
+          value: () => currentUid + 1,
+          configurable: true,
+          writable: true,
+        });
+        try {
+          expect(await cleanupStaleUnixSocket(stalePath)).toBe(false);
+          expect(fs.existsSync(stalePath)).toBe(true);
+        } finally {
+          Object.defineProperty(process, 'getuid', {
+            value: originalGetuid,
+            configurable: true,
+            writable: true,
+          });
+          fs.rmSync(stalePath, { force: true });
+        }
       },
     );
   });

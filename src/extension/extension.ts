@@ -8,7 +8,8 @@ import type { PlatformSpawnStrategy, SessionInfo } from '../common/types.js';
 import { DaemonClient } from './daemonClient.js';
 import { SessionsTreeProvider, SessionGroupItem, SessionItem, type SessionTreeItem } from './sidebarProvider.js';
 import { attachmentStateLabel, nextFolderSessionName } from './sessionTreeModel.js';
-import { TerminalManager } from './terminalManager.js';
+import { TerminalManager, SHUTDOWN_TIMEOUT_MS } from './terminalManager.js';
+import { sweepStaleTempArtifacts } from './tempSweep.js';
 import { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
 
 export { collectNonEmptyProxyTargets, mergeProxyTargets } from './proxyTargets.js';
@@ -112,12 +113,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const workspaceName =
     vscode.workspace.name ?? (folders.length > 0 ? path.basename(workspaceRoot) : 'no-workspace');
   const clientId = await getOrCreateClientId(context, log);
+  let scratchDir: string | undefined;
+  try {
+    scratchDir = path.join(context.globalStorageUri.fsPath, 'tmp');
+  } catch {
+    scratchDir = undefined;
+  }
+  void sweepStaleTempArtifacts(
+    scratchDir === undefined ? {} : { scratchDir },
+  ).catch(() => undefined);
   const config = vscode.workspace.getConfiguration('persistentTerminals');
   const configuredInstanceId = config.get<string>('instanceId', '').trim();
   const pathCtx: PathContext | undefined =
     configuredInstanceId.length > 0 ? { instanceId: configuredInstanceId } : undefined;
   log(
-    `Activating Persistent Terminals: workspaceId=${workspaceId} root=${workspaceRoot} clientId=${clientId} appRoot=${vscode.env.appRoot}`,
+    `Activating Persistent Terminals: workspaceId=${workspaceId} root=${workspaceRoot} clientId=${clientId.slice(0, 8)}… appRoot=${vscode.env.appRoot}`,
   );
 
   const client = new DaemonClient({
@@ -375,14 +385,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       log(`autoReattach failed: ${errorMessage(err)}`);
     }
   })();
+  // Startup runs in the background; attach a handler so a failure can never surface as
+  // an unhandled rejection (deactivate deliberately does not await this promise).
+  void startup.catch((err: unknown) => {
+    log(`startup failed: ${errorMessage(err)}`);
+  });
 
   deactivateHandler = async (): Promise<void> => {
-    await startup.catch(() => undefined);
-    // Best-effort: persist the layout, then detach every terminal. NEVER kill.
-    await terminalManager.shutdown();
+    // NEVER await startup here: a hung bootstrap terminal or autoReattach must not stall
+    // VS Code shutdown (deactivate blocks window close). The daemon socket drop itself
+    // detaches sessions daemon-side, so a short bounded budget is safe.
+    await raceWithTimeout(terminalManager.shutdown(), SHUTDOWN_TIMEOUT_MS);
     client.dispose();
     log('Deactivated Persistent Terminals (sessions detached, left running).');
   };
+}
+
+/** Races a best-effort promise against a timeout, clearing the timer on whichever wins. */
+function raceWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([
+    promise.catch(() => {
+      // Best-effort shutdown on deactivate; never throw.
+    }),
+    timeout,
+  ]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 async function listSessionsForName(

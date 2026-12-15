@@ -9,7 +9,10 @@ import type {
   SessionInfo,
 } from '../common/types.js';
 import { buildProxyEnv } from '../daemon/ipcProxy.js';
-import type { DaemonClient } from './daemonClient.js';
+import {
+  getDaemonErrorCode,
+  type DaemonClient,
+} from './daemonClient.js';
 import { captureBootstrapEnv, type BootstrapPayload } from './envCapture.js';
 import { collectNonEmptyProxyTargets } from './proxyTargets.js';
 import {
@@ -27,6 +30,11 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const DEFAULT_SCROLLBACK_LINES = 10_000;
 const CLIENT_STATE_FLUSH_DEBOUNCE_MS = 100;
+const ATTACH_RETRY_INITIAL_MS = 300;
+const ATTACH_RETRY_MAX_MS = 5000;
+
+/** Maximum time deactivate/shutdown waits for RPCs before returning control to VS Code. */
+export const SHUTDOWN_TIMEOUT_MS = 1500;
 
 export interface TerminalManagerOptions {
   context: vscode.ExtensionContext;
@@ -126,6 +134,10 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
   private ended = false;
   private currentName?: string;
   private dimensions?: vscode.TerminalDimensions;
+  /** Monotonic generation: only the latest in-flight attach may act on its result/error. */
+  private attachAttempt = 0;
+  private attachRetryTimer?: ReturnType<typeof setTimeout>;
+  private nextAttachRetryDelayMs = ATTACH_RETRY_INITIAL_MS;
 
   constructor(deps: PersistentTerminalDeps) {
     this.deps = deps;
@@ -176,6 +188,9 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
     if (this.detachPromise) {
       return this.detachPromise;
     }
+    this.clearAttachRetry();
+    // Invalidate any in-flight attach attempt so its late result/error is a no-op.
+    this.attachAttempt += 1;
     if (this.ended) {
       // The session / daemon is already gone: a detach request would be pointless and,
       // after an intentional `stopDaemon`, would respawn the daemon.
@@ -219,6 +234,8 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
   }
 
   public dispose(): void {
+    this.clearAttachRetry();
+    this.attachAttempt += 1;
     this.writeEmitter.dispose();
     this.closeEmitter.dispose();
     this.nameEmitter.dispose();
@@ -228,15 +245,42 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
     if (this.ended) {
       return;
     }
+    this.clearAttachRetry();
+    this.attachAttempt += 1;
     this.ended = true;
     this.writeEmitter.fire(message);
     this.closeEmitter.fire(undefined);
+  }
+
+  private clearAttachRetry(): void {
+    if (this.attachRetryTimer !== undefined) {
+      clearTimeout(this.attachRetryTimer);
+      this.attachRetryTimer = undefined;
+    }
+  }
+
+  private scheduleAttachRetry(replay: boolean): void {
+    if (this.ended || this.detachPromise || this.attachRetryTimer !== undefined) {
+      return;
+    }
+    const delayMs = this.nextAttachRetryDelayMs;
+    this.nextAttachRetryDelayMs = Math.min(ATTACH_RETRY_MAX_MS, delayMs * 2);
+    this.attachRetryTimer = setTimeout(() => {
+      this.attachRetryTimer = undefined;
+      if (this.ended || this.detachPromise) {
+        return;
+      }
+      void this.attach(this.dimensions, replay);
+    }, delayMs);
+    this.attachRetryTimer.unref?.();
   }
 
   private async attach(
     initialDimensions: vscode.TerminalDimensions | undefined,
     replay: boolean,
   ): Promise<void> {
+    this.clearAttachRetry();
+    const attempt = ++this.attachAttempt;
     const cols = initialDimensions?.columns ?? DEFAULT_COLS;
     const rows = initialDimensions?.rows ?? DEFAULT_ROWS;
     try {
@@ -247,27 +291,35 @@ export class PersistentTerminal implements vscode.Pseudoterminal {
         rows,
         replay,
       );
-      if (this.ended || this.detachPromise) {
-        // Tab was closed while the attach was in flight; the detach request already
-        // canceled the pending attach on the daemon side.
+      if (attempt !== this.attachAttempt || this.ended || this.detachPromise) {
+        // A newer attach attempt superseded this one, or the tab was closed meanwhile.
         return;
       }
+      this.nextAttachRetryDelayMs = ATTACH_RETRY_INITIAL_MS;
       if (replay && result.snapshot.length > 0) {
         // The snapshot includes the daemon's OSC 633 replay prefix so VS Code's
         // terminal sees shell integration state (cwd, command state) immediately.
         this.writeEmitter.fire(result.snapshot);
       }
     } catch (err) {
-      if (this.ended || this.detachPromise) {
+      if (attempt !== this.attachAttempt || this.ended || this.detachPromise) {
+        // A superseded attempt's rejection is deliberately ignored (no error text/close).
         return;
       }
       const message = errorMessage(err);
       this.deps.logger?.(`PersistentTerminal: attach failed for ${this.sessionId}: ${message}`);
-      this.writeEmitter.fire(
-        `\r\n\x1b[31m[persistent-terminals] Failed to attach to session: ${message}\x1b[0m\r\n`,
-      );
-      this.ended = true;
-      this.closeEmitter.fire(undefined);
+      if (getDaemonErrorCode(err) === 'SESSION_NOT_FOUND') {
+        // Only a definitively missing session is terminal for the tab.
+        this.writeEmitter.fire(
+          `\r\n\x1b[31m[persistent-terminals] Failed to attach to session: ${message}\x1b[0m\r\n`,
+        );
+        this.ended = true;
+        this.closeEmitter.fire(undefined);
+        return;
+      }
+      // Transient failure (timeout, socket drop, ATTACH_SUPERSEDED, shutdown): keep the
+      // tab open and retry with capped exponential backoff.
+      this.scheduleAttachRetry(replay);
     }
   }
 }
@@ -753,7 +805,7 @@ export class TerminalManager implements vscode.Disposable {
     return this.getBootstrapEnv();
   }
 
-  /** Deactivate hook: flush layout state, detach everything, never kill. */
+  /** Deactivate hook: flush layout state, detach everything, never kill. Bounded budget. */
   public shutdown(): Promise<void> {
     if (this.shutdownPromise) {
       return this.shutdownPromise;
@@ -763,20 +815,45 @@ export class TerminalManager implements vscode.Disposable {
       clearTimeout(this.stateFlushTimer);
       this.stateFlushTimer = undefined;
     }
-    this.shutdownPromise = (async (): Promise<void> => {
-      // Order matters: persist the attached list BEFORE detaching so the next window
-      // knows what to reattach.
-      await this.flushClientState();
-      await this.detachAll();
-      for (const disposable of this.disposables.splice(0)) {
-        try {
-          disposable.dispose();
-        } catch {
-          // Best-effort cleanup.
-        }
+    const work = (async (): Promise<void> => {
+      try {
+        // Order matters: persist the attached list BEFORE detaching so the next window
+        // knows what to reattach.
+        await this.flushClientState();
+        await this.detachAll();
+      } finally {
+        this.disposeLocalResources();
       }
     })();
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<void>((resolve) => {
+      budgetTimer = setTimeout(() => {
+        this.disposeLocalResources();
+        resolve();
+      }, SHUTDOWN_TIMEOUT_MS);
+      budgetTimer.unref?.();
+    });
+    this.shutdownPromise = Promise.race([
+      work.catch(() => {
+        // Best-effort shutdown: never reject deactivate.
+      }),
+      budget,
+    ]).finally(() => {
+      if (budgetTimer !== undefined) {
+        clearTimeout(budgetTimer);
+      }
+    });
     return this.shutdownPromise;
+  }
+
+  private disposeLocalResources(): void {
+    for (const disposable of this.disposables.splice(0)) {
+      try {
+        disposable.dispose();
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
   }
 
   public dispose(): void {

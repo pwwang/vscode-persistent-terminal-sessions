@@ -105,6 +105,7 @@ export interface SetClientStateRequest {
 export interface ShutdownRequest {
   type: 'shutdown';
   id: string;
+  /** Must be omitted or true; `false` is rejected with `INVALID_REQUEST`. */
   killSessions?: boolean;
 }
 

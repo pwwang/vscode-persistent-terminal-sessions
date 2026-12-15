@@ -17,12 +17,21 @@ import {
   type DaemonResponse,
   type DaemonWireMessage,
 } from '../common/protocol.js';
+import type { CreateSessionParams, ProxyEndpoints } from '../common/types.js';
 import { IpcProxyManager, buildProxyEnv } from './ipcProxy.js';
 import { loadNodePty, type PtyModule } from './ptyLoader.js';
-import { ManagedSession } from './session.js';
+import {
+  AttachSupersededError,
+  ManagedSession,
+  type AttachResult,
+} from './session.js';
 import { MetadataStore } from './store.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 2500;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export interface DaemonServerOptions {
   pathCtx?: PathContext;
@@ -306,6 +315,15 @@ export class DaemonServer {
       return;
     }
 
+    if (this.shutdownPromise && req.type !== 'ping') {
+      const id =
+        typeof (req as { id?: unknown }).id === 'string'
+          ? (req as { id: string }).id
+          : undefined;
+      this.sendError(conn, 'DAEMON_SHUTTING_DOWN', 'Daemon is shutting down', id);
+      return;
+    }
+
     switch (req.type) {
       case 'ping': {
         this.sendResponse(conn, {
@@ -337,14 +355,67 @@ export class DaemonServer {
       }
 
       case 'create': {
-        const params = req.params;
-        if (params.proxyTargets) {
-          await this.proxyManager.updateTargets(
-            params.workspaceId,
-            params.proxyTargets,
+        const rawParams: unknown = (req as { params?: unknown }).params;
+        if (!isPlainObject(rawParams)) {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'create requires an object params field',
+            req.id,
           );
+          return;
         }
-        const endpoints = this.proxyManager.getEndpoints(params.workspaceId);
+        if (
+          typeof rawParams.workspaceId !== 'string' ||
+          typeof rawParams.workspaceName !== 'string' ||
+          typeof rawParams.cwd !== 'string' ||
+          typeof rawParams.cols !== 'number' ||
+          !Number.isFinite(rawParams.cols) ||
+          typeof rawParams.rows !== 'number' ||
+          !Number.isFinite(rawParams.rows)
+        ) {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'create params require string workspaceId/workspaceName/cwd and finite cols/rows',
+            req.id,
+          );
+          return;
+        }
+        const params = rawParams as unknown as CreateSessionParams;
+        if (params.proxyTargets) {
+          try {
+            await this.proxyManager.updateTargets(
+              params.workspaceId,
+              params.proxyTargets,
+            );
+          } catch (err) {
+            // Optional IPC proxy binding must never block terminal creation.
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger?.(
+              `DaemonServer: proxy update failed for workspace ${params.workspaceId}: ${message}`,
+            );
+          }
+        }
+        if (this.shutdownPromise) {
+          this.sendError(
+            conn,
+            'DAEMON_SHUTTING_DOWN',
+            'Daemon is shutting down',
+            req.id,
+          );
+          return;
+        }
+        let endpoints: ProxyEndpoints = {};
+        try {
+          endpoints = this.proxyManager.getEndpoints(params.workspaceId);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger?.(
+            `DaemonServer: getProxyEndpoints failed for workspace ${params.workspaceId}: ${message}`,
+          );
+          endpoints = {};
+        }
         const proxyEnv = buildProxyEnv(endpoints);
 
         const session = new ManagedSession({
@@ -366,6 +437,8 @@ export class DaemonServer {
           },
         });
 
+        // Insert synchronously right after construction (no await in between): a concurrent
+        // shutdown() iterating this.sessions will always see and kill this session.
         this.sessions.set(session.id, session);
         this.updatePollingState();
 
@@ -394,21 +467,35 @@ export class DaemonServer {
           return;
         }
 
-        const attachResult = await session.attach(
-          conn.id,
-          (data) => {
-            conn.send({
-              type: 'output',
-              sessionId: session.id,
-              data,
-            });
-          },
-          {
-            cols: req.cols,
-            rows: req.rows,
-            replay: req.replay,
-          },
-        );
+        let attachResult: AttachResult;
+        try {
+          attachResult = await session.attach(
+            conn.id,
+            (data) => {
+              conn.send({
+                type: 'output',
+                sessionId: session.id,
+                data,
+              });
+            },
+            {
+              cols: req.cols,
+              rows: req.rows,
+              replay: req.replay,
+            },
+          );
+        } catch (err) {
+          if (err instanceof AttachSupersededError) {
+            this.sendError(
+              conn,
+              'ATTACH_SUPERSEDED',
+              'superseded by a newer attach',
+              req.id,
+            );
+            return;
+          }
+          throw err;
+        }
 
         if (conn.closed || conn.socket.destroyed) {
           session.detach(conn.id);
@@ -450,6 +537,15 @@ export class DaemonServer {
       }
 
       case 'input': {
+        if (typeof (req as { data?: unknown }).data !== 'string') {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'input requires a string data field',
+            req.id,
+          );
+          return;
+        }
         const session = this.sessions.get(req.sessionId);
         if (!session || !session.isAlive()) {
           if (req.id) {
@@ -470,6 +566,22 @@ export class DaemonServer {
       }
 
       case 'resize': {
+        const cols: unknown = (req as { cols?: unknown }).cols;
+        const rows: unknown = (req as { rows?: unknown }).rows;
+        if (
+          typeof cols !== 'number' ||
+          !Number.isFinite(cols) ||
+          typeof rows !== 'number' ||
+          !Number.isFinite(rows)
+        ) {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'resize requires finite numeric cols and rows',
+            req.id,
+          );
+          return;
+        }
         const session = this.sessions.get(req.sessionId);
         if (!session || !session.isAlive()) {
           if (req.id) {
@@ -490,6 +602,16 @@ export class DaemonServer {
       }
 
       case 'rename': {
+        const name: unknown = (req as { name?: unknown }).name;
+        if (typeof name !== 'string' || name.trim().length === 0) {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'rename requires a non-empty string name field',
+            req.id,
+          );
+          return;
+        }
         const session = this.sessions.get(req.sessionId);
         if (!session) {
           this.sendError(
@@ -500,7 +622,7 @@ export class DaemonServer {
           );
           return;
         }
-        session.rename(req.name);
+        session.rename(name);
         this.broadcast({
           type: 'sessionUpdated',
           session: session.getInfo(),
@@ -570,11 +692,22 @@ export class DaemonServer {
       }
 
       case 'shutdown': {
+        // `killSessions: false` is rejected: there is no supported "stopped daemon with
+        // running sessions" state. Shutdown always ends all sessions.
+        if (req.killSessions === false) {
+          this.sendError(
+            conn,
+            'INVALID_REQUEST',
+            'shutdown requires killSessions to be true',
+            req.id,
+          );
+          return;
+        }
         this.broadcast({
           type: 'daemonShuttingDown',
           reason: 'client_requested',
         });
-        const killSessions = req.killSessions !== false;
+        const killSessions = true;
         let triggered = false;
         const triggerShutdown = (): void => {
           if (triggered) {

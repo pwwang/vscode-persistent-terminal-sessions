@@ -11,7 +11,7 @@ import type {
   ProxyTargets,
   SessionInfo,
 } from '../src/common/types.js';
-import type { DaemonClient } from '../src/extension/daemonClient.js';
+import { DaemonRequestError, type DaemonClient } from '../src/extension/daemonClient.js';
 import type { BootstrapPayload } from '../src/extension/envCapture.js';
 import {
   fireDidCloseTerminal,
@@ -39,7 +39,7 @@ vi.mock('../src/extension/envCapture.js', () => ({
   parseBootstrapPayload: vi.fn(() => null),
 }));
 
-import { TerminalManager } from '../src/extension/terminalManager.js';
+import { TerminalManager, SHUTDOWN_TIMEOUT_MS } from '../src/extension/terminalManager.js';
 
 const CLIENT_ID = 'client-test';
 const WORKSPACE_ID = 'ws-test';
@@ -194,6 +194,33 @@ function lastCreatedTerminal(): MockTerminal {
     throw new Error('No terminal has been created');
   }
   return last.terminal;
+}
+
+interface PtySubscription {
+  writes: string[];
+  isClosed: () => boolean;
+  dispose: () => void;
+}
+
+function subscribePty(terminal: MockTerminal): PtySubscription {
+  const pty = terminal.pty as {
+    onDidWrite: (listener: (data: string) => void) => { dispose: () => void };
+    onDidClose: (listener: (code: number | void) => void) => { dispose: () => void };
+  };
+  const writes: string[] = [];
+  let closed = false;
+  const writeSub = pty.onDidWrite((data) => writes.push(data));
+  const closeSub = pty.onDidClose(() => {
+    closed = true;
+  });
+  return {
+    writes,
+    isClosed: () => closed,
+    dispose: () => {
+      writeSub.dispose();
+      closeSub.dispose();
+    },
+  };
 }
 
 /** Temp `<appRoot>` containing fake VS Code shell integration scripts so injection activates. */
@@ -598,6 +625,137 @@ describe('TerminalManager detachSession', () => {
     expect(lastState.attachedSessionIds).toEqual([]);
 
     await manager.shutdown();
+  });
+});
+
+describe('PersistentTerminal attach failure handling', () => {
+  it('retries a transient attach failure without closing the tab and writes the replay on recovery', async () => {
+    const client = new FakeDaemonClient();
+    const session = createSessionInfo({ id: 'session-1', attachedClients: 1 });
+    client.attach
+      .mockRejectedValueOnce(new Error('socket dropped'))
+      .mockResolvedValueOnce(attachedResponse(session, 'REPLAYED_OUTPUT'));
+
+    const manager = createManager(client);
+    const created = await manager.newSession({ cwd: WORK_ROOT });
+    const terminal = lastCreatedTerminal();
+    const ptySub = subscribePty(terminal);
+
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(1));
+    expect(ptySub.isClosed()).toBe(false);
+    expect(ptySub.writes.join('')).not.toContain('Failed to attach');
+
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await vi.waitFor(() => expect(ptySub.writes.join('')).toContain('REPLAYED_OUTPUT'));
+    expect(ptySub.isClosed()).toBe(false);
+    expect(client.attach.mock.calls[1]?.[4]).toBe(true);
+    expect(manager.hasSession(created!.id)).toBe(true);
+
+    ptySub.dispose();
+    await manager.shutdown();
+  });
+
+  it('closes the tab with an error when the daemon reports SESSION_NOT_FOUND', async () => {
+    const client = new FakeDaemonClient();
+    client.attach.mockRejectedValueOnce(
+      new DaemonRequestError('SESSION_NOT_FOUND', 'Session not found: session-1'),
+    );
+
+    const manager = createManager(client);
+    await manager.newSession({ cwd: WORK_ROOT, show: false });
+    const terminal = lastCreatedTerminal();
+    const ptySub = subscribePty(terminal);
+    terminal.show(false);
+
+    await vi.waitFor(() => expect(ptySub.isClosed()).toBe(true));
+    const output = ptySub.writes.join('');
+    expect(output).toContain('Failed to attach to session');
+    expect(output).toContain('SESSION_NOT_FOUND');
+
+    // Terminal failures must not schedule retries.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 450);
+    });
+    expect(client.attach).toHaveBeenCalledTimes(1);
+
+    ptySub.dispose();
+    await manager.shutdown();
+  });
+
+  it('ignores a superseded attach attempt rejection (no error text, no close)', async () => {
+    const client = new FakeDaemonClient();
+    let rejectFirst!: (err: Error) => void;
+    const firstAttempt = new Promise<AttachedResponse>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    client.attach.mockImplementationOnce(() => firstAttempt);
+
+    const manager = createManager(client);
+    await manager.newSession({ cwd: WORK_ROOT });
+    const terminal = lastCreatedTerminal();
+    const ptySub = subscribePty(terminal);
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(1));
+
+    // A reconnect triggers a second attach which supersedes the in-flight first one.
+    client.emitReconnect();
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(2));
+    expect(client.attach.mock.calls[1]?.[4]).toBe(false);
+
+    rejectFirst(new Error('late network failure'));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(ptySub.isClosed()).toBe(false);
+    expect(ptySub.writes.join('')).not.toContain('Failed to attach');
+
+    // The successful second attempt means no retry should be scheduled either.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 450);
+    });
+    expect(client.attach).toHaveBeenCalledTimes(2);
+
+    ptySub.dispose();
+    await manager.shutdown();
+  });
+
+  it('stops retrying when the tab is closed during the retry backoff', async () => {
+    const client = new FakeDaemonClient();
+    client.attach.mockRejectedValueOnce(new Error('socket dropped'));
+
+    const manager = createManager(client);
+    await manager.newSession({ cwd: WORK_ROOT });
+    const terminal = lastCreatedTerminal();
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(1));
+
+    fireDidCloseTerminal(terminal);
+    await vi.waitFor(() => expect(client.detach).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 450);
+    });
+    expect(client.attach).toHaveBeenCalledTimes(1);
+    expect(client.kill).not.toHaveBeenCalled();
+
+    await manager.shutdown();
+  });
+});
+
+describe('TerminalManager shutdown budget', () => {
+  it('resolves within the shutdown budget even when setClientState and detach RPCs hang forever', async () => {
+    const client = new FakeDaemonClient();
+    const manager = createManager(client);
+    await manager.newSession({ cwd: WORK_ROOT });
+    await vi.waitFor(() => expect(client.attach).toHaveBeenCalledTimes(1));
+
+    client.setClientState.mockImplementation(
+      () => new Promise<void>(() => undefined),
+    );
+    client.detach.mockImplementation(() => new Promise<void>(() => undefined));
+
+    const startedAt = Date.now();
+    await manager.shutdown();
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(SHUTDOWN_TIMEOUT_MS - 100);
+    expect(elapsed).toBeLessThan(SHUTDOWN_TIMEOUT_MS + 600);
   });
 });
 

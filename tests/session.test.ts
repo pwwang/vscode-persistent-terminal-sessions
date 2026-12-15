@@ -1,8 +1,12 @@
 import os from 'node:os';
+import { SerializeAddon } from '@xterm/addon-serialize';
+import { Terminal } from '@xterm/headless';
 import { describe, expect, it, vi } from 'vitest';
 import type { CreateSessionParams } from '../src/common/types.js';
 import {
   ManagedSession,
+  trimOversizedSnapshot,
+  TRUNCATED_SNAPSHOT_NOTICE,
   type ManagedSessionOptions,
 } from '../src/daemon/session.js';
 import type {
@@ -197,6 +201,90 @@ describe('ManagedSession spawn options', () => {
       }
     },
   );
+});
+
+describe('ManagedSession OSC 633 nonce verification', () => {
+  it('ignores spoofed 633;E command lines and keeps processName on the shell', async () => {
+    const harness = createFakePty();
+    const session = createSession(harness, 'session-spoofed-nonce', {
+      shell: WIN_SHELL,
+      shellIntegrationNonce: 'abc',
+    });
+    try {
+      harness.emitData('\x1b]633;E;rm -rf /;deadbeef\x07\x1b]633;C\x07');
+      const spoofed = await session.attach('viewer', () => undefined);
+      expect(spoofed.osc633.commandLine).toBeUndefined();
+      expect(spoofed.osc633.inCommand).toBe(true);
+      expect(session.getInfo().processName).toBe('pwsh.exe');
+
+      harness.emitData('\x1b]633;E;python train.py;abc\x07');
+      const trusted = await session.attach('viewer', () => undefined);
+      expect(trusted.osc633.commandLine).toBe('python train.py');
+      if (process.platform === 'win32') {
+        expect(session.getInfo().processName).toBe('python');
+      }
+    } finally {
+      session.dispose();
+    }
+  });
+});
+
+describe('ManagedSession resource initialization', () => {
+  it('constructs xterm/serialize addon before spawn and disposes them when spawn throws', () => {
+    const xtermDispose = vi.spyOn(Terminal.prototype, 'dispose');
+    const addonDispose = vi.spyOn(SerializeAddon.prototype, 'dispose');
+    const failingModule: PtyModule = {
+      spawn: () => {
+        throw new Error('spawn failed');
+      },
+    };
+    try {
+      expect(
+        () =>
+          new ManagedSession({
+            id: 'session-spawn-fails',
+            params: makeParams(),
+            ptyModule: failingModule,
+          }),
+      ).toThrow('spawn failed');
+      expect(xtermDispose).toHaveBeenCalledTimes(1);
+      expect(addonDispose).toHaveBeenCalledTimes(1);
+    } finally {
+      xtermDispose.mockRestore();
+      addonDispose.mockRestore();
+    }
+  });
+});
+
+describe('trimOversizedSnapshot', () => {
+  it('returns the snapshot unchanged when within the byte budget', () => {
+    const snapshot = 'short output\r\n';
+    expect(trimOversizedSnapshot(snapshot, 1024)).toBe(snapshot);
+  });
+
+  it('trims from the front on a newline boundary and prepends the truncation notice', () => {
+    const lines = Array.from(
+      { length: 200 },
+      (_value, index) => `line-${index}-${'x'.repeat(20)}\r\n`,
+    );
+    const snapshot = lines.join('');
+    const trimmed = trimOversizedSnapshot(snapshot, 512);
+    expect(Buffer.byteLength(trimmed, 'utf8')).toBeLessThanOrEqual(512);
+    expect(trimmed.startsWith(TRUNCATED_SNAPSHOT_NOTICE)).toBe(true);
+    expect(trimmed).toContain('line-199-');
+    expect(trimmed).not.toContain('line-0-');
+    const body = trimmed.slice(TRUNCATED_SNAPSHOT_NOTICE.length);
+    expect(body.startsWith('line-')).toBe(true);
+    expect(body.endsWith('\r\n')).toBe(true);
+  });
+
+  it('keeps the tail when there is no newline to cut on', () => {
+    const snapshot = 'a'.repeat(500);
+    const trimmed = trimOversizedSnapshot(snapshot, 200);
+    expect(Buffer.byteLength(trimmed, 'utf8')).toBeLessThanOrEqual(200);
+    expect(trimmed.startsWith(TRUNCATED_SNAPSHOT_NOTICE)).toBe(true);
+    expect(trimmed.endsWith('a')).toBe(true);
+  });
 });
 
 describe('ManagedSession processName (OSC 633 derived on Windows)', () => {

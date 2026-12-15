@@ -61,13 +61,14 @@ async function main(): Promise<void> {
     log(`UNHANDLED_REJECTION: ${detail}`);
   });
 
-  writePidFile(pidPath);
-
   let exiting = false;
+  let wrotePidFile = false;
   const server = new DaemonServer({
     logger: log,
     onShutdown: () => {
-      removeOwnPidFile(pidPath);
+      if (wrotePidFile) {
+        removeOwnPidFile(pidPath);
+      }
       if (!exiting) {
         exiting = true;
         log('Daemon shutdown complete, exiting.');
@@ -81,7 +82,11 @@ async function main(): Promise<void> {
   });
 
   process.on('exit', () => {
-    removeOwnPidFile(pidPath);
+    // Only remove the pid file if THIS process wrote it; a losing duplicate startup must
+    // never clobber or unlink the winning daemon's pid file.
+    if (wrotePidFile) {
+      removeOwnPidFile(pidPath);
+    }
   });
 
   const handleTerminationSignal = (signal: NodeJS.Signals): void => {
@@ -100,12 +105,23 @@ async function main(): Promise<void> {
 
   try {
     await server.start();
+    // Write the pid file only after winning the listen race, so a duplicate daemon that
+    // loses with EADDRINUSE never overwrites or deletes the winner's pid file.
+    writePidFile(pidPath);
+    wrotePidFile = true;
     log(`Daemon started successfully on ${server.endpoint}`);
   } catch (err) {
-    const detail =
-      err instanceof Error ? (err.stack ?? err.message) : String(err);
-    log(`FATAL: failed to start daemon: ${detail}`);
-    removeOwnPidFile(pidPath);
+    if (wrotePidFile) {
+      removeOwnPidFile(pidPath);
+    }
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'EADDRINUSE') {
+      log(`FATAL: another daemon is already listening on ${server.endpoint} (EADDRINUSE)`);
+    } else {
+      const detail =
+        err instanceof Error ? (err.stack ?? err.message) : String(err);
+      log(`FATAL: failed to start daemon: ${detail}`);
+    }
     process.exit(1);
   }
 }

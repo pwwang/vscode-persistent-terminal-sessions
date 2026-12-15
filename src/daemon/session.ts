@@ -24,6 +24,57 @@ import type { IPty, IWindowsPtyForkOptions, PtyModule } from './ptyLoader.js';
 
 export const SESSION_ID_ENV_KEY = 'PERSISTENT_TERMINALS_SESSION_ID';
 
+/** Soft cap for attach snapshots; keeps JSON NDJSON frames well below the 32 MiB decoder limit. */
+export const MAX_ATTACH_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+export const TRUNCATED_SNAPSHOT_NOTICE = '[... earlier output truncated ...]\r\n';
+
+export function trimOversizedSnapshot(
+  snapshot: string,
+  maxBytes: number = MAX_ATTACH_SNAPSHOT_BYTES,
+): string {
+  if (Buffer.byteLength(snapshot, 'utf8') <= maxBytes) {
+    return snapshot;
+  }
+  const noticeBytes = Buffer.byteLength(TRUNCATED_SNAPSHOT_NOTICE, 'utf8');
+  if (maxBytes <= noticeBytes) {
+    return TRUNCATED_SNAPSHOT_NOTICE.slice(0, Math.max(0, maxBytes));
+  }
+  const budget = maxBytes - noticeBytes;
+  const buf = Buffer.from(snapshot, 'utf8');
+  let start = Math.max(0, buf.length - budget);
+  // Never start in the middle of a multi-byte UTF-8 sequence.
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) {
+    start += 1;
+  }
+  let tail = buf.subarray(start).toString('utf8');
+  // Drop the partial first line so the replayed snapshot starts on a line boundary.
+  const firstNewline = tail.indexOf('\n');
+  if (firstNewline !== -1) {
+    tail = tail.slice(firstNewline + 1);
+  }
+  return TRUNCATED_SNAPSHOT_NOTICE + tail;
+}
+
+/** Attach failure during session shutdown/detach. */
+export class SessionAttachError extends Error {
+  public readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'SessionAttachError';
+    this.code = code;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/** Raised for an older pending attach that a newer attach on the same connection replaced. */
+export class AttachSupersededError extends SessionAttachError {
+  constructor() {
+    super('ATTACH_SUPERSEDED', 'superseded by a newer attach');
+    this.name = 'AttachSupersededError';
+  }
+}
+
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const DEFAULT_SCROLLBACK_LINES = 10_000;
@@ -245,24 +296,44 @@ export class ManagedSession {
       ...(process.platform === 'win32' ? { useConpty: true } : {}),
     };
 
-    this.pty = ptyModule.spawn(this.shell, params.args ?? [], ptyOptions);
-
-    this.xterm = new Terminal({
+    // Construct the terminal mirror BEFORE spawning the PTY so a constructor failure can
+    // never leave a live shell behind; if spawn throws, dispose both constructed objects.
+    const xterm = new Terminal({
       cols: this.cols,
       rows: this.rows,
       scrollback: this.scrollbackLines,
       allowProposedApi: true,
     });
-    this.serializeAddon = new SerializeAddon();
+    const serializeAddon = new SerializeAddon();
     // @xterm/addon-serialize types reference the optional `@xterm/xterm` peer, while the
     // daemon runs against `@xterm/headless`; bridge the structural addon interface once here.
-    this.xterm.loadAddon(this.serializeAddon as unknown as ITerminalAddon);
+    xterm.loadAddon(serializeAddon as unknown as ITerminalAddon);
+
+    let pty: IPty;
+    try {
+      pty = ptyModule.spawn(this.shell, params.args ?? [], ptyOptions);
+    } catch (err) {
+      try {
+        serializeAddon.dispose();
+      } catch {
+        // Best-effort cleanup.
+      }
+      try {
+        xterm.dispose();
+      } catch {
+        // Best-effort cleanup.
+      }
+      throw err;
+    }
+    this.xterm = xterm;
+    this.serializeAddon = serializeAddon;
+    this.pty = pty;
 
     this.disposables.push(
       this.xterm.parser.registerOscHandler(633, (data) => {
         const wasInCommand = this.osc633.inCommand;
         const previousCommandLine = this.osc633.commandLine;
-        const res = applyOsc633Sequence(this.osc633, data);
+        const res = applyOsc633Sequence(this.osc633, data, this.shellIntegrationNonce);
         const processNameChanged = this.applyOscProcessName(wasInCommand, previousCommandLine);
         if (res.cwdChanged && res.cwdChanged !== this.cwd) {
           this.cwd = res.cwdChanged;
@@ -353,7 +424,7 @@ export class ManagedSession {
       return Promise.reject(new Error(`Session ${this.id} is no longer alive`));
     }
 
-    this.cancelPendingAttachForConn(connId);
+    this.cancelPendingAttachForConn(connId, new AttachSupersededError());
 
     if (options?.cols !== undefined || options?.rows !== undefined) {
       const targetCols = options.cols ?? this.cols;
@@ -404,7 +475,7 @@ export class ManagedSession {
 
         const prefix = buildOscReplayPrefix(this.osc633, this.title);
         const trailing = pending.buffer.length > 0 ? pending.buffer.join('') : '';
-        const snapshot = prefix + rawSnapshot + trailing;
+        const snapshot = trimOversizedSnapshot(prefix + rawSnapshot + trailing);
 
         this.clients.set(connId, onOutput);
 
@@ -421,7 +492,10 @@ export class ManagedSession {
    * Detaches a client listener from this session. NEVER kills the underlying PTY.
    */
   public detach(connId: string): boolean {
-    this.cancelPendingAttachForConn(connId);
+    this.cancelPendingAttachForConn(
+      connId,
+      new SessionAttachError('ATTACH_CANCELED', `Attach canceled for connection ${connId}`),
+    );
     return this.clients.delete(connId);
   }
 
@@ -615,12 +689,12 @@ export class ManagedSession {
     }
   }
 
-  private cancelPendingAttachForConn(connId: string): void {
+  private cancelPendingAttachForConn(connId: string, reason: Error): void {
     for (const pending of this.pendingAttaches) {
       if (pending.connId === connId && !pending.canceled) {
         pending.canceled = true;
         this.pendingAttaches.delete(pending);
-        pending.reject(new Error(`Attach canceled for connection ${connId}`));
+        pending.reject(reason);
       }
     }
   }

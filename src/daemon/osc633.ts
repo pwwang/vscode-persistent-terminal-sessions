@@ -143,6 +143,7 @@ export function parseOsc7Cwd(
 export function applyOsc633Sequence(
   state: Osc633State,
   data: string,
+  expectedNonce?: string,
 ): Osc633ApplyResult {
   if (data.length === 0) {
     return { changed: false };
@@ -150,6 +151,8 @@ export function applyOsc633Sequence(
 
   const parts = data.split(';');
   const code = parts[0];
+  const nonce =
+    expectedNonce !== undefined && expectedNonce.length > 0 ? expectedNonce : undefined;
   let changed = false;
   let cwdChanged: string | undefined;
 
@@ -204,6 +207,16 @@ export function applyOsc633Sequence(
     }
 
     case 'E': {
+      // When the shell was launched with a nonce, `633;E;<cmdline>;<nonce>` must carry
+      // that exact nonce. A spoofed/forged sequence is ignored entirely (no markActive,
+      // no commandLine update, no inCommand change). A/B/C/D/P and EnvSingle* do not
+      // require a nonce (VS Code's own scripts emit e.g. `633;P;Cwd=` without one).
+      // Note: fish's bundled shell integration script omits the nonce on `633;E`; with a
+      // configured nonce that E is legitimately rejected, matching VS Code's
+      // ShellIntegrationAddon behavior.
+      if (nonce !== undefined && parts[2] !== nonce) {
+        return { changed: false };
+      }
       markActive();
       const cmdRaw = parts[1];
       if (cmdRaw !== undefined) {
@@ -213,6 +226,17 @@ export function applyOsc633Sequence(
           changed = true;
         }
       }
+      break;
+    }
+
+    case 'EnvJson': {
+      // Environment reports carry the nonce as their final field; ignore entirely on
+      // mismatch. We do not track env-var reports, so a trusted report only marks the
+      // shell integration stream as active.
+      if (nonce !== undefined && parts[parts.length - 1] !== nonce) {
+        return { changed: false };
+      }
+      markActive();
       break;
     }
 

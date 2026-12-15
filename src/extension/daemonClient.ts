@@ -35,6 +35,32 @@ import { VSCODE_APP_ROOT_ENV_KEY } from '../daemon/ptyLoader.js';
  */
 export const PERSISTENT_TERMINALS_VSCODE_APP_ROOT = VSCODE_APP_ROOT_ENV_KEY;
 
+/** Typed error raised when the daemon replies with `{ type: 'error', code, message }`. */
+export class DaemonRequestError extends Error {
+  public readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(`Daemon error [${code}]: ${message}`);
+    this.name = 'DaemonRequestError';
+    this.code = code;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/** Extracts the daemon error code from a typed error or the legacy message format. */
+export function getDaemonErrorCode(err: unknown): string | undefined {
+  if (err instanceof DaemonRequestError) {
+    return err.code;
+  }
+  if (err instanceof Error) {
+    const match = /Daemon error \[([^\]]+)\]:/.exec(err.message);
+    if (match !== null) {
+      return match[1];
+    }
+  }
+  return undefined;
+}
+
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 250;
@@ -230,6 +256,10 @@ export class DaemonClient {
     await this.sendRequest<OkResponse>((id) => ({ type: 'setClientState', id, state }));
   }
 
+  /**
+   * Stops the daemon. `killSessions` must be true: the daemon rejects `false` with
+   * `INVALID_REQUEST` because there is no valid detached-but-daemonless state.
+   */
   public async shutdown(killSessions = true): Promise<void> {
     // The daemon sends `daemonShuttingDown` and then closes the socket; never reconnect.
     this.suppressReconnect = true;
@@ -279,7 +309,7 @@ export class DaemonClient {
             return;
           }
           if (msg.type === 'error') {
-            reject(new Error(`Daemon error [${msg.code}]: ${msg.message}`));
+            reject(new DaemonRequestError(msg.code, msg.message));
           } else {
             resolve(msg as T);
           }
